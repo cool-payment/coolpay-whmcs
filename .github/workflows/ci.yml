@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: PHP ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The PHP versions WHMCS 8.10+ runs on. The module code itself is checked for PHP 7.4+ by PHPCompatibility.
+        php: ['8.1', '8.2', '8.3']
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: whmcs_test
+          MYSQL_USER: whmcs
+          MYSQL_PASSWORD: whmcs
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      WHMCS_DB_HOST: 127.0.0.1
+      WHMCS_DB_PORT: '3306'
+      WHMCS_DB_NAME: whmcs_test
+      WHMCS_DB_USER: whmcs
+      WHMCS_DB_PASSWORD: whmcs
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl, json, pdo_mysql, zip
+          coverage: none
+
+      - name: Install dependencies
+        run: composer update --no-interaction --no-progress --prefer-dist
+
+      - name: PHP compatibility (7.4+)
+        run: vendor/bin/phpcs
+
+      - name: Tests
+        run: vendor/bin/phpunit
+
+      - name: Release zip
+        if: matrix.php == '8.3'
+        run: SKIP_SDK_SYNC=1 bin/build-zip.sh
