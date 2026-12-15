@@ -1,0 +1,53 @@
+<?php
+
+/**
+ * TEST HARNESS, NOT WHMCS: addInvoicePayment() from WHMCS's includes/invoicefunctions.php, following the
+ * documented behaviour.
+ */
+
+use WHMCS\Database\Capsule;
+
+/**
+ * Applies a payment to an invoice: a tblaccounts row (amountin, fees, transid, gateway), and the invoice becomes
+ * Paid (with datepaid) once the payments cover the total. An amount of 0 or '' means the full balance.
+ *
+ * @return bool
+ */
+function addInvoicePayment($invoiceId, $transactionId, $paymentAmount, $paymentFee, $gatewayModule)
+{
+    $invoice = Capsule::table('tblinvoices')->where('id', (int) $invoiceId)->first();
+    if ($invoice === null) {
+        return false;
+    }
+    $paid = (float) Capsule::table('tblaccounts')->where('invoiceid', $invoice->id)->sum('amountin');
+    $balance = max(0, (float) $invoice->total - (float) $invoice->credit - $paid);
+    $amount = ($paymentAmount === '' || (float) $paymentAmount == 0) ? $balance : (float) $paymentAmount;
+
+    Capsule::table('tblaccounts')->insert([
+        'userid' => (int) $invoice->userid,
+        'currency' => 0,
+        'gateway' => (string) $gatewayModule,
+        'date' => date('Y-m-d H:i:s'),
+        'description' => 'Invoice Payment',
+        'amountin' => $amount,
+        'fees' => (float) $paymentFee,
+        'amountout' => 0,
+        'rate' => 1,
+        'transid' => (string) $transactionId,
+        'invoiceid' => (int) $invoice->id,
+        'refundid' => 0,
+    ]);
+    logActivity('Added Invoice Payment - Invoice ID: ' . (int) $invoice->id, (int) $invoice->userid);
+
+    if ($paid + $amount >= (float) $invoice->total - (float) $invoice->credit - 0.005
+        && in_array($invoice->status, ['Unpaid', 'Payment Pending'], true)) {
+        Capsule::table('tblinvoices')->where('id', $invoice->id)->update([
+            'status' => 'Paid',
+            'datepaid' => date('Y-m-d H:i:s'),
+            'updated_at' => date('Y-m-d H:i:s'),
+        ]);
+        logActivity('Invoice Marked Paid - Invoice ID: ' . (int) $invoice->id, (int) $invoice->userid);
+    }
+
+    return true;
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<ruleset name="coolpay-whmcs">
+    <description>The module must run on PHP 7.4 and newer (WHMCS 8.10+ runs on PHP 8.1 to 8.3).</description>
+    <file>modules</file>
+    <arg name="extensions" value="php"/>
+    <arg value="sp"/>
+    <config name="testVersion" value="7.4-"/>
+    <rule ref="PHPCompatibility"/>
+</ruleset>
