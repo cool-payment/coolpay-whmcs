@@ -1,0 +1,181 @@
+# CoolPay untuk WHMCS
+
+Modul payment gateway CoolPay untuk WHMCS. Pelanggan membayar invoice dengan QRIS atau Virtual Account lewat jendela pembayaran (popup) CoolPay langsung dari halaman invoice. Invoice ditandai lunas oleh server WHMCS Anda dari callback CoolPay yang ditandatangani, bukan dari browser pelanggan.
+
+- Jenis modul Third Party Gateway: pelanggan membayar di jendela CoolPay, tidak ada data pembayaran yang lewat WHMCS.
+- Satu sesi pembayaran per invoice dan nominal, dipakai ulang selama masih berlaku.
+- Referensi CoolPay dicatat sebagai ID transaksi dan biaya CoolPay sebagai biaya transaksi di WHMCS.
+- Teks untuk pelanggan dalam Bahasa Indonesia dan Inggris, mengikuti bahasa klien.
+- Tidak perlu Composer: library CoolPay untuk PHP sudah ada di dalam modul.
+
+> **Catatan pengujian.** WHMCS adalah perangkat lunak berlisensi berbayar, dan modul ini belum dijalankan di WHMCS asli. Modul diuji dengan harness yang meniru fungsi WHMCS yang dipakai modul, sesuai dokumentasi resmi WHMCS (lihat [Pengembangan](#pengembangan)), termasuk pembayaran end-to-end lewat jendela CoolPay sandbox. Coba dulu di WHMCS Anda dengan key sandbox sebelum memakai key live.
+
+## Kebutuhan
+
+| | Minimal |
+|---|---|
+| WHMCS | 8.10 |
+| PHP | Versi yang didukung WHMCS Anda (8.1, 8.2, atau 8.3). Kode modul juga aman untuk PHP 7.4. |
+| Ekstensi PHP | `json`, dan `curl` (disarankan, tanpa curl modul memakai stream PHP) |
+| Database | MySQL atau MariaDB milik WHMCS |
+| Mata uang invoice | Rupiah (IDR) |
+| Total invoice | Rp 10.000 sampai Rp 100.000.000, tanpa sen |
+
+Anda juga perlu akun merchant CoolPay. Secret key dan callback secret ada di Dashboard CoolPay, menu **Integrasi**.
+
+## Pemasangan
+
+1. Unduh `coolpay-whmcs-<versi>.zip` lalu ekstrak.
+2. Unggah folder `modules/` dari zip ke folder utama WHMCS Anda (folder yang berisi `configuration.php`), digabung dengan folder `modules/` yang sudah ada. Hasilnya tiga bagian baru:
+   - `modules/gateways/coolpay.php`
+   - `modules/gateways/coolpay/` (kelas modul, teks bahasa, dan library CoolPay)
+   - `modules/gateways/callback/coolpay.php`
+3. Di admin WHMCS buka **Configuration > System Settings > Payment Gateways** (di versi lama **Setup > Payments > Payment Gateways**), tab **All Payment Gateways**, lalu klik **CoolPay**.
+4. Isi pengaturan di bawah ini lalu simpan.
+
+Pakai file zip rilis, bukan salinan repo ini secara utuh. Folder lain di repo ini (tes, harness) tidak boleh diunggah ke server WHMCS.
+
+## Pengaturan
+
+| Kolom | Keterangan |
+|---|---|
+| Display Name | Nama metode yang dilihat pelanggan (kolom bawaan WHMCS). Bawaan "CoolPay". |
+| Secret key | Diawali `cp_test_sk_` (sandbox) atau `cp_live_sk_` (live). Mode modul mengikuti key ini. |
+| Callback secret | Diawali `cp_test_whsec_` atau `cp_live_whsec_`. Dipakai untuk memeriksa tanda tangan callback. Keterangan kolom ini menampilkan URL callback WHMCS Anda. |
+| Metode yang diizinkan | Kosongkan untuk menawarkan semua metode yang aktif di akun CoolPay Anda. Atau isi kode metode dipisah koma: `qris`, `va_bca`, `va_mandiri`, `va_bni`, `va_bri`, `va_permata`, `va_cimb`. |
+| Masa berlaku sesi (detik) | Bawaan 86400 (24 jam), paling sedikit 3600 (1 jam), paling lama 86400. Sesi yang tinggal kurang dari 20 menit diganti sesi baru saat invoice dibuka lagi. |
+| Awalan merchant_ref | Bawaan `INV-`, sehingga referensi di CoolPay menjadi `INV-<ID invoice>`. Jika satu akun CoolPay dipakai beberapa toko (misalnya WHMCS dan toko online), beri awalan berbeda untuk tiap toko. Jangan diubah selama masih ada invoice yang menunggu pembayaran: callback dengan awalan lama tidak dikenali lagi. |
+| Debug log | Mencatat permintaan ke CoolPay di Module Log (**Configuration > System Logs > Module Log**, aktifkan juga logging di halaman itu). Key dan token disamarkan. |
+| Convert To For Processing | Hanya muncul jika WHMCS Anda punya lebih dari satu mata uang. Biarkan kosong. CoolPay hanya untuk invoice yang memang dalam rupiah; invoice mata uang lain tidak menampilkan tombol bayar dan callback-nya tidak dicatat. |
+
+## Memasang URL callback
+
+1. URL callback Anda: `https://<alamat-whmcs-anda>/modules/gateways/callback/coolpay.php`. Alamatnya mengikuti **System URL** WHMCS dan juga tertulis di keterangan kolom **Callback secret**.
+2. Buka Dashboard CoolPay, menu **Integrasi**, tab **Callback**. Tempel URL tersebut lalu simpan. Lakukan untuk mode Sandbox dan mode Live.
+3. Pastikan URL itu bisa diakses dari internet lewat HTTPS, dan tidak diblokir firewall, WAF, proteksi bot, atau mode perawatan. CoolPay mengirim `POST` tanpa cookie.
+
+Jawaban URL callback, untuk memeriksa riwayat callback di Dashboard CoolPay:
+
+| Kode | Arti |
+|---|---|
+| 200 | Diterima. Termasuk callback yang sengaja tidak mencatat pembayaran; alasannya ada di Gateway Log. |
+| 400 | Isi callback rusak. |
+| 401 | Tanda tangan tidak cocok dengan callback secret. |
+| 405 | Bukan permintaan `POST`. |
+| 500 | Callback secret belum diisi, atau pembayaran gagal dicatat. CoolPay mencoba lagi. |
+| 503 | Modul belum aktif, atau invoice sedang diproses callback lain. CoolPay mencoba lagi. |
+
+## Alur pembayaran
+
+1. Pelanggan membuka invoice yang belum dibayar dengan metode CoolPay. Modul membuat sesi pembayaran di CoolPay (atau memakai sesi yang masih berlaku untuk invoice dan nominal yang sama) dan menampilkan tombol **Bayar sekarang**.
+2. Tombol itu membuka jendela CoolPay. Pelanggan memilih QRIS atau Virtual Account lalu membayar.
+3. CoolPay mengirim callback. Modul memeriksa tanda tangan, mode, invoice, mata uang, dan nominal, lalu mencatat pembayaran dengan fungsi WHMCS `addInvoicePayment`: ID transaksi berisi referensi CoolPay, jumlah berisi nominal, dan biaya berisi biaya CoolPay. WHMCS lalu menandai invoice lunas dan menjalankan proses biasanya (email, aktivasi layanan).
+4. Setelah jendela CoolPay menampilkan "Lunas", pelanggan kembali ke invoice dengan `paymentsuccess=true`. Status invoice hanya berubah oleh callback: jika callback belum sampai, invoice masih terlihat belum dibayar sebentar, dan muat ulang halaman setelah beberapa detik menampilkan status lunas.
+
+Aturan yang perlu Anda ketahui:
+
+- **Hanya invoice Unpaid atau Payment Pending** yang dilunasi otomatis. Pembayaran untuk invoice Cancelled, Draft, Refunded, atau Collections tidak dicatat; tercatat di Gateway Log dan Activity Log untuk Anda periksa.
+- **Callback yang sama datang lagi** (referensi yang sama): diabaikan, pembayaran tidak tercatat dua kali.
+- **Pembayaran ganda** (pembayaran kedua dengan referensi lain untuk invoice yang sudah lunas): tidak dicatat, tercatat "Pembayaran ganda" di Gateway Log dan Activity Log. Kembalikan dana pelanggan secara manual.
+- **Tagihan gagal atau kedaluwarsa**: hanya dicatat di Gateway Log. Invoice tetap belum dibayar dan pelanggan bisa membayar lagi dari halaman invoice. Status ini tidak pernah mengubah invoice yang sudah lunas.
+- **Nominal**: hanya nominal yang memang dibuat modul ini untuk invoice itu yang diterima. Jika total invoice berubah (misalnya ada pembayaran sebagian atau item baru), membuka invoice lagi membuat sesi baru dengan sisa tagihan.
+- **Mode**: pembayaran sandbox tidak pernah melunasi invoice saat modul memakai key live, dan sebaliknya.
+- **Pengembalian dana** tidak bisa dilakukan dari WHMCS. Kembalikan dana sendiri, lalu catat sebagai refund manual di invoice.
+
+## Uji coba di sandbox
+
+1. Isi **secret key uji** (`cp_test_sk_...`) dan **callback secret uji** (`cp_test_whsec_...`), lalu pasang URL callback untuk mode Sandbox di Dashboard CoolPay. WHMCS Anda harus bisa dihubungi dari internet.
+2. Buat invoice dalam rupiah untuk klien uji dengan metode pembayaran CoolPay, lalu buka invoice itu dari area klien.
+3. Klik **Bayar sekarang**, pilih misalnya **BCA Virtual Account**, lalu salin nomor VA-nya. Untuk QRIS, tekan **Salin isi QR**.
+4. Di Dashboard CoolPay buka **Integrasi**, **Sandbox**, **Simulasi pembayaran**. Tempel nomor VA atau isi QR di **Simulator pembayaran**, tekan **Cari**, lalu **Bayar**.
+5. Jendela pembayaran menampilkan "Lunas". Invoice menjadi Paid dengan referensi CoolPay di daftar transaksi dan biaya CoolPay tercatat. Di **Billing > Gateway Log** ada baris CoolPay dengan hasil "Berhasil".
+6. Untuk menguji tagihan gagal atau kedaluwarsa, pakai tombol **Gagal** atau **Kedaluwarsa** pada transaksi uji di halaman yang sama.
+
+Pembayaran di sandbox tidak memakai uang sungguhan. Setelah siap, ganti kedua key dengan key live (`cp_live_...`) dan pasang URL callback untuk mode Live. Sesi sandbox lama tidak dipakai lagi di mode live.
+
+## Pemecahan masalah
+
+**Tombol Bayar sekarang tidak muncul**
+
+Pesan di tempat tombol menjelaskan sebabnya:
+
+- "hanya tersedia untuk tagihan dalam Rupiah (IDR)": mata uang invoice (mata uang klien) bukan IDR.
+- "minimal Rp 10.000" atau "maksimal Rp 100.000.000": total invoice di luar batas CoolPay.
+- "hanya untuk tagihan dalam rupiah bulat": total invoice punya sen.
+- "belum siap dipakai": secret key kosong atau bukan key CoolPay.
+- "Pembayaran belum bisa dibuka": CoolPay menolak permintaan atau tidak bisa dihubungi. Penyebabnya tercatat di **Configuration > System Logs** (Activity Log) beserta request id CoolPay. Penyebab yang sering terjadi: IP server WHMCS belum ada di daftar IP yang diizinkan (Dashboard CoolPay, Pengaturan, Keamanan, Akses API), kode metode yang diizinkan salah ketik, atau server tidak bisa membuka `https://api.coolpay.id`.
+
+**Pelanggan sudah membayar tapi invoice belum lunas**
+
+Buka **Billing > Gateway Log** dan cari baris CoolPay:
+
+| Hasil | Penyebab |
+|---|---|
+| (tidak ada baris) | Callback tidak sampai. Periksa URL callback di Dashboard CoolPay, firewall, WAF, Cloudflare, atau mode perawatan. |
+| Tanda tangan tidak valid | Callback secret di WHMCS berbeda dengan di Dashboard CoolPay (perhatikan sandbox dan live). |
+| Rahasia callback belum diisi | Kolom Callback secret masih kosong. |
+| Mode tidak cocok | Key di WHMCS dan mode pembayaran berbeda (sandbox dan live). |
+| Nominal tidak cocok | Nominal pembayaran bukan nominal sesi yang dibuat modul untuk invoice itu. |
+| Mata uang tidak cocok | Invoice bukan dalam rupiah. |
+| Invoice tidak dikenal | merchant_ref memakai awalan lain (toko lain di akun yang sama, atau awalan sudah diubah). |
+| Invoice tidak ditemukan | Awalan cocok tetapi invoice dengan ID itu tidak ada. |
+| Invoice tidak menunggu pembayaran | Invoice berstatus Cancelled, Draft, Refunded, atau Collections. Catat manual bila perlu. |
+| Pembayaran ganda | Invoice sudah lunas oleh transaksi lain. Kembalikan dana pelanggan. |
+| Gagal mencatat pembayaran | Kesalahan saat mencatat di WHMCS; detailnya di baris log. CoolPay mencoba lagi. |
+| Callback ganda | Callback yang sama sudah tercatat. Tidak perlu tindakan. |
+
+Riwayat callback dan tombol kirim ulang ada di Dashboard CoolPay, menu **Callback**. CoolPay mengulang callback yang gagal secara otomatis. Setelah penyebabnya diperbaiki, kirim ulang dari dashboard; callback yang sama tidak akan mencatat pembayaran dua kali.
+
+Modul ini tidak punya pengecekan berkala lewat cron: invoice hanya dilunasi oleh callback.
+
+## Data yang disimpan modul
+
+Modul membuat tabel `mod_coolpay_sessions` saat invoice pertama dibuka: ID invoice, ID dan token sesi CoolPay, nominal, mode, dan waktu kedaluwarsa. Tabel ini dipakai untuk memakai ulang sesi dan memeriksa nominal callback, jadi jangan dihapus selama masih ada invoice yang menunggu pembayaran.
+
+Untuk melepas modul: nonaktifkan CoolPay di halaman Payment Gateways, hapus ketiga bagian modul dari folder `modules/`, lalu hapus tabel `mod_coolpay_sessions` bila tidak diperlukan lagi.
+
+## Pengembangan
+
+```bash
+composer install
+bin/sync-sdk.sh                 # salin ../coolpay-php ke modules/gateways/coolpay/lib/coolpay-php
+vendor/bin/phpcs                # PHPCompatibility, PHP 7.4 ke atas, untuk folder modules/
+WHMCS_DB_ENV=/path/db.env vendor/bin/phpunit
+bin/build-zip.sh                # dist/coolpay-whmcs-<versi>.zip
+```
+
+### Harness uji (bukan WHMCS)
+
+WHMCS butuh lisensi, jadi tes memakai harness di `tests/harness/whmcs/` yang meniru bagian WHMCS yang dipakai modul, dengan tanda tangan dan perilaku sesuai dokumentasi developer WHMCS:
+
+- `getGatewayVariables`, `checkCbInvoiceID`, `checkCbTransID`, `logTransaction`, `addInvoicePayment`, `localAPI('GetInvoice')`, `logActivity`, `logModuleCall`, `App::load_function`;
+- `WHMCS\Database\Capsule` (illuminate/database) dan `WHMCS\Config\Setting`;
+- tabel `tblinvoices`, `tblinvoiceitems`, `tblaccounts`, `tblgatewaylog`, `tblclients`, `tblcurrencies`, `tblpaymentgateways`, `tblconfiguration`, `tblactivitylog`, `tblmodulelog` dengan kolom yang dipakai fungsi-fungsi itu;
+- halaman `viewinvoice.php` yang memanggil `coolpay_link()` seperti template invoice WHMCS, dan halaman `harness/gatewaylog.php` seperti Gateway Log.
+
+Tes butuh MySQL atau MariaDB dengan database khusus tes, karena setiap tes mengosongkannya. Isi file `WHMCS_DB_ENV` dengan `DB_HOST`, `DB_PORT`, `DB_TEST_DATABASE`, `DB_USERNAME`, dan `DB_PASSWORD`, atau pakai variabel `WHMCS_DB_HOST`, `WHMCS_DB_PORT`, `WHMCS_DB_NAME`, `WHMCS_DB_USER`, `WHMCS_DB_PASSWORD`. Integration test menjalankan file callback asli lewat `php -S`.
+
+### Uji end-to-end
+
+Playwright di `e2e/` membayar invoice di harness lewat jendela CoolPay dan simulator pembayaran di dashboard sandbox, lalu memeriksa invoice lunas, ID transaksi, biaya, dan penolakan callback palsu:
+
+```bash
+WHMCS_DB_ENV=/path/db.env php tests/harness/setup.php --docroot=/tmp/whmcs \
+  --system-url=http://localhost:8086 --coolpay-env=/path/merchant.env --reset
+php -S localhost:8086 -t /tmp/whmcs /tmp/whmcs/router.php
+cd e2e && npm ci
+COOLPAY_ENV_FILE=/path/merchant.env HARNESS_URL=http://localhost:8086 npx playwright test
+```
+
+File `merchant.env` berisi `COOLPAY_SECRET_KEY`, `COOLPAY_CALLBACK_SECRET`, `COOLPAY_API_BASE`, `COOLPAY_JS_BASE`, `COOLPAY_DEV_API`, `COOLPAY_DEV_ORIGIN`, `COOLPAY_DASHBOARD_EMAIL`, dan `COOLPAY_DASHBOARD_PASSWORD` untuk akun merchant sandbox. Uji ini hanya mau berjalan dengan key sandbox.
+
+Untuk pengembangan, alamat API dan jendela pembayaran bisa diarahkan ke server lain lewat konstanta di `configuration.php` WHMCS (tidak tampil di halaman pengaturan):
+
+```php
+define('COOLPAY_API_BASE', 'https://api.coolpay.id');
+define('COOLPAY_JS_BASE', 'https://coolpay.id');
+```
+
+## Lisensi
+
+MIT. Lihat [LICENSE](LICENSE).
