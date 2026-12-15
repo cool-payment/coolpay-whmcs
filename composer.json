@@ -1,0 +1,39 @@
+{
+    "name": "coolpay-id/coolpay-whmcs",
+    "description": "CoolPay payment gateway module for WHMCS: QRIS and Virtual Account through the CoolPay popup on the invoice page.",
+    "type": "project",
+    "license": "MIT",
+    "keywords": ["coolpay", "whmcs", "payment gateway", "indonesia", "qris", "virtual account"],
+    "homepage": "https://coolpay.id",
+    "authors": [
+        {
+            "name": "PT Hobicode Teknologi Indonesia",
+            "homepage": "https://coolpay.id"
+        }
+    ],
+    "require": {
+        "php": ">=7.4",
+        "ext-json": "*"
+    },
+    "require-dev": {
+        "illuminate/database": "^10.0 || ^11.0 || ^12.0",
+        "phpcompatibility/php-compatibility": "^10.0@alpha",
+        "phpunit/phpunit": "^10.5 || ^11.5",
+        "squizlabs/php_codesniffer": "^4.0"
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "CoolPay\\Whmcs\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "compat": "phpcs"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "dealerdirect/phpcodesniffer-composer-installer": true
+        }
+    }
+}
