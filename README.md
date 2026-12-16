@@ -40,17 +40,24 @@ Pakai file zip rilis, bukan salinan repo ini secara utuh. Folder lain di repo in
 | Kolom | Keterangan |
 |---|---|
 | Display Name | Nama metode yang dilihat pelanggan (kolom bawaan WHMCS). Bawaan "CoolPay". |
-| Secret key | Diawali `cp_test_sk_` (sandbox) atau `cp_live_sk_` (live). Mode modul mengikuti key ini. |
-| Callback secret | Diawali `cp_test_whsec_` atau `cp_live_whsec_`. Dipakai untuk memeriksa tanda tangan callback. Keterangan kolom ini menampilkan URL callback WHMCS Anda. |
+| Test Mode | Dicentang: modul memakai pasangan sandbox (pembayaran uji). Tidak dicentang: pasangan live. |
+| Secret key sandbox | Diawali `cp_test_sk_`. Dipakai untuk membuat sesi pembayaran saat Test Mode dicentang. |
+| Callback secret sandbox | Diawali `cp_test_whsec_`. Keterangan kolom ini menampilkan URL callback WHMCS Anda. |
+| Secret key live | Diawali `cp_live_sk_`. Dipakai saat Test Mode tidak dicentang. |
+| Callback secret live | Diawali `cp_live_whsec_`. |
 | Metode yang diizinkan | Kosongkan untuk menawarkan semua metode yang aktif di akun CoolPay Anda. Atau isi kode metode dipisah koma: `qris`, `va_bca`, `va_mandiri`, `va_bni`, `va_bri`, `va_permata`, `va_cimb`. |
 | Masa berlaku sesi (detik) | Bawaan 86400 (24 jam), paling sedikit 3600 (1 jam), paling lama 86400. Sesi yang tinggal kurang dari 20 menit diganti sesi baru saat invoice dibuka lagi. |
 | Awalan merchant_ref | Bawaan `INV-`, sehingga referensi di CoolPay menjadi `INV-<ID invoice>`. Jika satu akun CoolPay dipakai beberapa toko (misalnya WHMCS dan toko online), beri awalan berbeda untuk tiap toko. Jangan diubah selama masih ada invoice yang menunggu pembayaran: callback dengan awalan lama tidak dikenali lagi. |
 | Debug log | Mencatat permintaan ke CoolPay di Module Log (**Configuration > System Logs > Module Log**, aktifkan juga logging di halaman itu). Key dan token disamarkan. |
 | Convert To For Processing | Hanya muncul jika WHMCS Anda punya lebih dari satu mata uang. Biarkan kosong. CoolPay hanya untuk invoice yang memang dalam rupiah; invoice mata uang lain tidak menampilkan tombol bayar dan callback-nya tidak dicatat. |
 
+Isi **kedua callback secret**, juga untuk mode yang tidak sedang Anda pakai. Sandbox dan live memakai satu URL callback dan satu antrean pengiriman: callback yang ditolak diulang sampai sekitar satu jam dan menahan semua callback sesudahnya, termasuk pembayaran live. Dengan kedua secret terisi, callback dari mode yang tidak dipakai tetap dikenali, dicatat "Mode lain, diabaikan" di Gateway Log, dan dijawab 200 tanpa mengubah invoice.
+
+Key yang dimasukkan ke kolom mode lain (misalnya `cp_live_sk_...` di kolom sandbox) dianggap kosong.
+
 ## Memasang URL callback
 
-1. URL callback Anda: `https://<alamat-whmcs-anda>/modules/gateways/callback/coolpay.php`. Alamatnya mengikuti **System URL** WHMCS dan juga tertulis di keterangan kolom **Callback secret**.
+1. URL callback Anda: `https://<alamat-whmcs-anda>/modules/gateways/callback/coolpay.php`. Alamatnya mengikuti **System URL** WHMCS dan juga tertulis di keterangan kolom callback secret.
 2. Buka Dashboard CoolPay, menu **Integrasi**, tab **Callback**. Tempel URL tersebut lalu simpan. Lakukan untuk mode Sandbox dan mode Live.
 3. Pastikan URL itu bisa diakses dari internet lewat HTTPS, dan tidak diblokir firewall, WAF, proteksi bot, atau mode perawatan. CoolPay mengirim `POST` tanpa cookie.
 
@@ -58,11 +65,11 @@ Jawaban URL callback, untuk memeriksa riwayat callback di Dashboard CoolPay:
 
 | Kode | Arti |
 |---|---|
-| 200 | Diterima. Termasuk callback yang sengaja tidak mencatat pembayaran; alasannya ada di Gateway Log. |
+| 200 | Diterima. Termasuk callback yang sengaja tidak mencatat pembayaran (misalnya callback mode lain); alasannya ada di Gateway Log. |
 | 400 | Isi callback rusak. |
-| 401 | Tanda tangan tidak cocok dengan callback secret. |
+| 401 | Tanda tangan tidak cocok dengan callback secret sandbox maupun live. |
 | 405 | Bukan permintaan `POST`. |
-| 500 | Callback secret belum diisi, atau pembayaran gagal dicatat. CoolPay mencoba lagi. |
+| 500 | Tidak ada callback secret yang terisi dengan benar, atau pembayaran gagal dicatat. CoolPay mencoba lagi. |
 | 503 | Modul belum aktif, atau invoice sedang diproses callback lain. CoolPay mencoba lagi. |
 
 ## Alur pembayaran
@@ -79,19 +86,19 @@ Aturan yang perlu Anda ketahui:
 - **Pembayaran ganda** (pembayaran kedua dengan referensi lain untuk invoice yang sudah lunas): tidak dicatat, tercatat "Pembayaran ganda" di Gateway Log dan Activity Log. Kembalikan dana pelanggan secara manual.
 - **Tagihan gagal atau kedaluwarsa**: hanya dicatat di Gateway Log. Invoice tetap belum dibayar dan pelanggan bisa membayar lagi dari halaman invoice. Status ini tidak pernah mengubah invoice yang sudah lunas.
 - **Nominal**: hanya nominal yang memang dibuat modul ini untuk invoice itu yang diterima. Jika total invoice berubah (misalnya ada pembayaran sebagian atau item baru), membuka invoice lagi membuat sesi baru dengan sisa tagihan.
-- **Mode**: pembayaran sandbox tidak pernah melunasi invoice saat modul memakai key live, dan sebaliknya.
+- **Mode**: pembayaran sandbox tidak pernah melunasi invoice saat Test Mode tidak dicentang, dan pembayaran live tidak dicatat otomatis saat Test Mode dicentang. Callback mode lain dicatat "Mode lain, diabaikan" di Gateway Log; pembayaran yang diabaikan juga tercatat di Activity Log supaya bisa Anda periksa.
 - **Pengembalian dana** tidak bisa dilakukan dari WHMCS. Kembalikan dana sendiri, lalu catat sebagai refund manual di invoice.
 
 ## Uji coba di sandbox
 
-1. Isi **secret key uji** (`cp_test_sk_...`) dan **callback secret uji** (`cp_test_whsec_...`), lalu pasang URL callback untuk mode Sandbox di Dashboard CoolPay. WHMCS Anda harus bisa dihubungi dari internet.
+1. Centang **Test Mode**, isi **Secret key sandbox** (`cp_test_sk_...`) dan **Callback secret sandbox** (`cp_test_whsec_...`), lalu pasang URL callback untuk mode Sandbox di Dashboard CoolPay. WHMCS Anda harus bisa dihubungi dari internet.
 2. Buat invoice dalam rupiah untuk klien uji dengan metode pembayaran CoolPay, lalu buka invoice itu dari area klien.
 3. Klik **Bayar sekarang**, pilih misalnya **BCA Virtual Account**, lalu salin nomor VA-nya. Untuk QRIS, tekan **Salin isi QR**.
 4. Di Dashboard CoolPay buka **Integrasi**, **Sandbox**, **Simulasi pembayaran**. Tempel nomor VA atau isi QR di **Simulator pembayaran**, tekan **Cari**, lalu **Bayar**.
 5. Jendela pembayaran menampilkan "Lunas". Invoice menjadi Paid dengan referensi CoolPay di daftar transaksi dan biaya CoolPay tercatat. Di **Billing > Gateway Log** ada baris CoolPay dengan hasil "Berhasil".
 6. Untuk menguji tagihan gagal atau kedaluwarsa, pakai tombol **Gagal** atau **Kedaluwarsa** pada transaksi uji di halaman yang sama.
 
-Pembayaran di sandbox tidak memakai uang sungguhan. Setelah siap, ganti kedua key dengan key live (`cp_live_...`) dan pasang URL callback untuk mode Live. Sesi sandbox lama tidak dipakai lagi di mode live.
+Pembayaran di sandbox tidak memakai uang sungguhan. Setelah siap, isi pasangan live (`cp_live_...`), pasang URL callback untuk mode Live, lalu hilangkan centang **Test Mode**. Biarkan pasangan sandbox tetap terisi. Sesi sandbox lama tidak dipakai lagi di mode live.
 
 ## Pemecahan masalah
 
@@ -102,7 +109,7 @@ Pesan di tempat tombol menjelaskan sebabnya:
 - "hanya tersedia untuk tagihan dalam Rupiah (IDR)": mata uang invoice (mata uang klien) bukan IDR.
 - "minimal Rp 10.000" atau "maksimal Rp 100.000.000": total invoice di luar batas CoolPay.
 - "hanya untuk tagihan dalam rupiah bulat": total invoice punya sen.
-- "belum siap dipakai": secret key kosong atau bukan key CoolPay.
+- "belum siap dipakai": secret key untuk mode yang dipilih (Test Mode) kosong atau bukan key mode itu. Activity Log menyebut mode yang dimaksud.
 - "Pembayaran belum bisa dibuka": CoolPay menolak permintaan atau tidak bisa dihubungi. Penyebabnya tercatat di **Configuration > System Logs** (Activity Log) beserta request id CoolPay. Penyebab yang sering terjadi: IP server WHMCS belum ada di daftar IP yang diizinkan (Dashboard CoolPay, Pengaturan, Keamanan, Akses API), kode metode yang diizinkan salah ketik, atau server tidak bisa membuka `https://api.coolpay.id`.
 
 **Pelanggan sudah membayar tapi invoice belum lunas**
@@ -112,10 +119,11 @@ Buka **Billing > Gateway Log** dan cari baris CoolPay:
 | Hasil | Penyebab |
 |---|---|
 | (tidak ada baris) | Callback tidak sampai. Periksa URL callback di Dashboard CoolPay, firewall, WAF, Cloudflare, atau mode perawatan. |
-| Tanda tangan tidak valid | Callback secret di WHMCS berbeda dengan di Dashboard CoolPay (perhatikan sandbox dan live). |
-| Rahasia callback belum diisi | Kolom Callback secret masih kosong. |
-| Mode tidak cocok | Key di WHMCS dan mode pembayaran berbeda (sandbox dan live). |
-| Nominal tidak cocok | Nominal pembayaran bukan nominal sesi yang dibuat modul untuk invoice itu. |
+| Tanda tangan tidak valid | Callback secret di WHMCS berbeda dengan di Dashboard CoolPay, atau callback secret mode itu belum diisi. |
+| Rahasia callback belum diisi | Kedua kolom callback secret kosong atau salah isi (misalnya secret live di kolom sandbox). CoolPay mencoba lagi; setelah diperbaiki, kirim ulang dari dashboard. |
+| Mode lain, diabaikan | Callback dari mode yang tidak dipilih dengan Test Mode. Jika pembayaran itu memang harus dicatat, periksa Test Mode lalu catat manual. |
+| Mode tidak cocok | Field `sandbox` di callback tidak sesuai dengan callback secret yang menandatanganinya. Callback diabaikan. |
+| Nominal tidak cocok | Nominal pembayaran bukan nominal sesi yang dibuat modul untuk invoice itu. Juga tercatat di Activity Log. |
 | Mata uang tidak cocok | Invoice bukan dalam rupiah. |
 | Invoice tidak dikenal | merchant_ref memakai awalan lain (toko lain di akun yang sama, atau awalan sudah diubah). |
 | Invoice tidak ditemukan | Awalan cocok tetapi invoice dengan ID itu tidak ada. |
@@ -167,7 +175,7 @@ cd e2e && npm ci
 COOLPAY_ENV_FILE=/path/merchant.env HARNESS_URL=http://localhost:8086 npx playwright test
 ```
 
-File `merchant.env` berisi `COOLPAY_SECRET_KEY`, `COOLPAY_CALLBACK_SECRET`, `COOLPAY_API_BASE`, `COOLPAY_JS_BASE`, `COOLPAY_DEV_API`, `COOLPAY_DEV_ORIGIN`, `COOLPAY_DASHBOARD_EMAIL`, dan `COOLPAY_DASHBOARD_PASSWORD` untuk akun merchant sandbox. Uji ini hanya mau berjalan dengan key sandbox.
+File `merchant.env` berisi `COOLPAY_SECRET_KEY`, `COOLPAY_CALLBACK_SECRET`, `COOLPAY_API_BASE`, `COOLPAY_JS_BASE`, `COOLPAY_DEV_API`, `COOLPAY_DEV_ORIGIN`, `COOLPAY_DASHBOARD_EMAIL`, dan `COOLPAY_DASHBOARD_PASSWORD` untuk akun merchant sandbox, dan boleh berisi `COOLPAY_LIVE_SECRET_KEY` serta `COOLPAY_LIVE_CALLBACK_SECRET` untuk pasangan live. Harness menyalakan Test Mode. Uji ini hanya mau berjalan dengan key sandbox.
 
 Untuk pengembangan, alamat API dan jendela pembayaran bisa diarahkan ke server lain lewat konstanta di `configuration.php` WHMCS (tidak tampil di halaman pengaturan):
 
@@ -175,6 +183,8 @@ Untuk pengembangan, alamat API dan jendela pembayaran bisa diarahkan ke server l
 define('COOLPAY_API_BASE', 'https://api.coolpay.id');
 define('COOLPAY_JS_BASE', 'https://coolpay.id');
 ```
+
+Alamat harus memakai `https://`. `http://` hanya diterima untuk `localhost`, `127.0.0.1`, dan `::1`; alamat lain kembali ke alamat produksi.
 
 ## Lisensi
 
