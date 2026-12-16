@@ -29,6 +29,9 @@ final class CallbackHandler
 {
     private const PAYABLE_STATUSES = ['Unpaid', 'Payment Pending'];
 
+    /** Seconds a callback waits for the invoice lock. */
+    private const LOCK_WAIT = 3;
+
     /** @var string */
     private $module;
 
@@ -94,8 +97,9 @@ final class CallbackHandler
         if ($mode !== $active) {
             $note = 'Callback mode ' . $mode . ', modul memakai mode ' . $active . ' (Test Mode). Diabaikan, invoice tidak diubah.';
             $this->log($data + ['catatan' => $note], 'Mode lain, diabaikan');
-            if ($payload['event'] === Webhook::EVENT_PAYMENT_SUCCEEDED) {
-                self::activity('Pembayaran ' . $mode . ' ' . (string) $payload['reference'] . ' (' . (string) ($payload['merchant_ref'] ?? '') . ') diabaikan karena modul memakai mode ' . $active . '. Periksa dan catat manual bila perlu.');
+            // Real money ignored in Test Mode must reach staff; a sandbox payment ignored in live mode is only logged.
+            if ($mode === 'live' && $payload['event'] === Webhook::EVENT_PAYMENT_SUCCEEDED) {
+                self::activity('Pembayaran live ' . (string) $payload['reference'] . ' (' . (string) ($payload['merchant_ref'] ?? '') . ') diabaikan karena Test Mode aktif. Periksa dan catat manual bila perlu.');
             }
 
             return self::ok('other_mode');
@@ -134,14 +138,14 @@ final class CallbackHandler
 
                 return $this->paid($invoiceId, $payload, $data, $mode);
             case Webhook::EVENT_PAYMENT_FAILED:
-                // The invoice stays as it is: unpaid invoices can still be paid, paid invoices are never touched.
-                $this->log($data, 'Pembayaran gagal');
-
-                return self::ok('failed');
             case Webhook::EVENT_PAYMENT_EXPIRED:
-                $this->log($data, 'Tagihan kedaluwarsa');
+                // Per bill, not per invoice: the customer can pick another method in the same session, and bills of
+                // an older session stay payable until it ends. The invoice is never changed by these events.
+                $failed = $payload['event'] === Webhook::EVENT_PAYMENT_FAILED;
+                $this->log($data + ['catatan' => 'Status satu tagihan CoolPay, bukan invoice. Pelanggan masih bisa membayar invoice ini '
+                    . 'dengan metode lain. Invoice tidak diubah.'], $failed ? 'Tagihan gagal' : 'Tagihan kedaluwarsa');
 
-                return self::ok('expired');
+                return self::ok($failed ? 'failed' : 'expired');
             default:
                 $this->log($data, 'Event tidak dikenal');
 
@@ -179,7 +183,13 @@ final class CallbackHandler
             }
 
             $invoice = Capsule::table('tblinvoices')->where('id', $invoiceId)->first();
-            $status = $invoice instanceof \stdClass ? (string) $invoice->status : '';
+            if (!$invoice instanceof \stdClass) {
+                // Deleted after the first check: permanent, so 200 (a 5xx would only hold the callback queue).
+                $this->log($data, 'Invoice tidak ditemukan');
+
+                return self::ok('unknown_invoice');
+            }
+            $status = (string) $invoice->status;
             if ($status === 'Paid') {
                 $note = 'Invoice sudah lunas dengan transaksi lain. Pembayaran ini tidak dicatat; kembalikan dana pelanggan dari Dashboard CoolPay bila perlu.';
                 $this->log($data + ['catatan' => $note], 'Pembayaran ganda');
@@ -216,6 +226,13 @@ final class CallbackHandler
 
             $recorded = addInvoicePayment($invoiceId, $reference, $amount, $fee, $this->module);
             if ($recorded === false) {
+                // Deleted in the meantime: permanent, a retry cannot fix it.
+                if (!Capsule::table('tblinvoices')->where('id', $invoiceId)->exists()) {
+                    $this->log($data + ['catatan' => 'Invoice dihapus saat pembayaran dicatat. Periksa dan catat manual bila perlu.'], 'Invoice tidak ditemukan');
+                    self::activity('Pembayaran ' . $reference . ' untuk invoice #' . $invoiceId . ' tidak dicatat karena invoice sudah tidak ada.');
+
+                    return self::ok('unknown_invoice');
+                }
                 $this->log($data, 'Gagal mencatat pembayaran');
 
                 return new CallbackResult(500, ['error' => 'not_recorded']);
@@ -327,13 +344,17 @@ final class CallbackHandler
         }
     }
 
-    /** A MySQL named lock per invoice, so two callbacks (or a retry) for one invoice never run at the same time. */
+    /**
+     * A MySQL named lock per invoice, so two callbacks (or a retry) for one invoice never run at the same time. The
+     * wait is at most LOCK_WAIT seconds: CoolPay drops a delivery after 10 seconds, so a busy invoice answers 503 and
+     * the retry comes later.
+     */
     private static function lock(string $name): bool
     {
         if (!self::namedLocks()) {
             return true;
         }
-        $row = Capsule::connection()->selectOne('SELECT GET_LOCK(?, 10) AS l', [$name]);
+        $row = Capsule::connection()->selectOne('SELECT GET_LOCK(?, ?) AS l', [$name, self::LOCK_WAIT]);
 
         return $row !== null && (int) $row->l === 1;
     }

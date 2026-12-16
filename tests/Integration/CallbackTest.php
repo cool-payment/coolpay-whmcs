@@ -85,19 +85,78 @@ final class CallbackTest extends TestCase
         $this->assertSame([200, 'expired'], [$expired['status'], $expired['json']['result'] ?? null]);
         $this->assertSame('Paid', self::invoiceStatus($id));
         $this->assertSame(1, Capsule::table('tblaccounts')->where('invoiceid', $id)->count());
-        $this->assertSame(['Berhasil', 'Pembayaran gagal', 'Tagihan kedaluwarsa'], self::logResults());
+        $this->assertSame(['Berhasil', 'Tagihan gagal', 'Tagihan kedaluwarsa'], self::logResults());
     }
 
-    public function testAnExpiredBillLeavesAnUnpaidInvoiceUnpaid(): void
+    public function testAFailedOrExpiredBillLeavesAnUnpaidInvoiceUnpaidAndPayable(): void
     {
         $id = $this->invoice();
         $this->storeSession($id, 300000);
+        $before = (array) Capsule::table('tblinvoices')->where('id', $id)->first();
 
-        $response = $this->sendCallback(self::callbackBody($id, ['event' => 'payment.expired', 'status' => 'EXPIRED', 'paid_at' => null]));
+        $failed = $this->sendCallback(self::callbackBody($id, ['event' => 'payment.failed', 'status' => 'FAILED', 'reference' => 'TEST-0001', 'paid_at' => null]));
+        $expired = $this->sendCallback(self::callbackBody($id, ['event' => 'payment.expired', 'status' => 'EXPIRED', 'reference' => 'TEST-0002', 'paid_at' => null]));
 
-        $this->assertSame('expired', $response['json']['result'] ?? null);
-        $this->assertSame('Unpaid', self::invoiceStatus($id));
-        $this->assertSame(0, Capsule::table('tblaccounts')->count());
+        $this->assertSame([200, 'failed'], [$failed['status'], $failed['json']['result'] ?? null]);
+        $this->assertSame([200, 'expired'], [$expired['status'], $expired['json']['result'] ?? null]);
+        // Per bill: the invoice row is exactly as before, and another bill of the session still pays it.
+        $this->assertSame($before, (array) Capsule::table('tblinvoices')->where('id', $id)->first());
+        $this->assertSame(['Tagihan gagal', 'Tagihan kedaluwarsa'], self::logResults());
+        $this->assertStringContainsString('Status satu tagihan CoolPay, bukan invoice', self::lastLogData());
+
+        $paid = $this->sendCallback(self::callbackBody($id, ['reference' => 'TEST-0003', 'method' => 'QRIS']));
+        $this->assertSame('paid', $paid['json']['result'] ?? null);
+        $this->assertSame('Paid', self::invoiceStatus($id));
+    }
+
+    /**
+     * @return array<string, array{int}>
+     */
+    public static function sessionAmounts(): array
+    {
+        return ['the older session' => [300000], 'the newer session' => [250000]];
+    }
+
+    #[DataProvider('sessionAmounts')]
+    public function testAPaymentOnAnyStoredSessionOfTheInvoiceIsApplied(int $amount): void
+    {
+        // The invoice total changed after the first session: both sessions stay payable until their own end,
+        // and the callback carries merchant_ref and amount, not the session id.
+        $id = $this->invoice();
+        $this->storeSession($id, 300000, 'sandbox', time() + 900, 1, 'cs_old');
+        $this->storeSession($id, 250000, 'sandbox', time() + 86400, 2, 'cs_new');
+
+        $response = $this->sendCallback(self::callbackBody($id, ['amount' => $amount, 'total_paid' => $amount]));
+
+        $this->assertSame('paid', $response['json']['result'] ?? null);
+        $this->assertSame((string) $amount . '.00', (string) Capsule::table('tblaccounts')->where('invoiceid', $id)->value('amountin'));
+    }
+
+    public function testAnotherMerchantCodeNeverStopsAPayment(): void
+    {
+        // The module has no merchant code setting: a verified signature proves the merchant.
+        $id = $this->invoice();
+        $this->storeSession($id, 300000);
+
+        $response = $this->sendCallback(self::callbackBody($id, ['merchant_code' => 'MRC-9999999']));
+
+        $this->assertSame('paid', $response['json']['result'] ?? null);
+        $this->assertSame('Paid', self::invoiceStatus($id));
+    }
+
+    public function testAnInvoiceDeletedWhileThePaymentIsRecordedIsAcknowledged(): void
+    {
+        $id = $this->invoice();
+        $this->storeSession($id, 300000);
+        \WHMCS\Config\Setting::setValue('HarnessDeleteInvoiceBeforePayment', (string) $id);
+
+        $response = $this->sendCallback(self::callbackBody($id));
+
+        // Permanent: 200 and logged, never a 5xx that would hold the callback queue.
+        $this->assertSame(200, $response['status']);
+        $this->assertSame('unknown_invoice', $response['json']['result'] ?? null);
+        $this->assertSame(['Invoice tidak ditemukan'], self::logResults());
+        $this->assertStringContainsString('tidak dicatat karena invoice sudah tidak ada', (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description'));
     }
 
     public function testAnAmountWithoutAMatchingSessionIsNotPaid(): void
@@ -239,7 +298,8 @@ final class CallbackTest extends TestCase
         $this->assertSame(0, Capsule::table('tblaccounts')->count());
         $this->assertSame(['Mode lain, diabaikan'], self::logResults());
         $this->assertStringContainsString('mode => sandbox', self::lastLogData());
-        $this->assertStringContainsString('diabaikan karena modul memakai mode live', (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description'));
+        // A sandbox payment ignored in live mode is only logged, never an Activity Log entry.
+        $this->assertSame(0, Capsule::table('tblactivitylog')->where('description', 'like', '%diabaikan%')->count());
     }
 
     public function testALivePaymentIsIgnoredInTestMode(): void
@@ -255,6 +315,11 @@ final class CallbackTest extends TestCase
         $this->assertSame('other_mode', $response['json']['result'] ?? null);
         $this->assertSame('Unpaid', self::invoiceStatus($id));
         $this->assertSame(['Mode lain, diabaikan'], self::logResults());
+        // Real money ignored in Test Mode reaches staff, with its reference.
+        $this->assertStringContainsString(
+            'CoolPay: Pembayaran live TRX-0001 (INV-' . $id . ') diabaikan karena Test Mode aktif',
+            (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description')
+        );
     }
 
     public function testInLiveModeALivePaymentPaysTheInvoice(): void
@@ -364,6 +429,32 @@ final class CallbackTest extends TestCase
         $response = $this->server()->request('GET', '/modules/gateways/callback/coolpay.php');
 
         $this->assertSame(405, $response['status']);
+    }
+
+    public function testACallbackWaitsAtMostThreeSecondsForTheInvoiceLock(): void
+    {
+        $id = $this->invoice();
+        $this->storeSession($id, 300000);
+        // Another process holds the invoice lock (this test's own connection).
+        $held = Capsule::connection()->selectOne('SELECT GET_LOCK(?, 0) AS l', ['coolpay_whmcs_invoice_' . $id]);
+        $this->assertSame(1, (int) $held->l);
+
+        try {
+            $started = microtime(true);
+            $response = $this->sendCallback(self::callbackBody($id));
+            $elapsed = microtime(true) - $started;
+        } finally {
+            Capsule::connection()->selectOne('SELECT RELEASE_LOCK(?) AS l', ['coolpay_whmcs_invoice_' . $id]);
+        }
+
+        // Well inside CoolPay's 10 second budget; 503 so the retry comes later.
+        $this->assertSame(503, $response['status']);
+        $this->assertSame(['error' => 'busy'], $response['json']);
+        $this->assertGreaterThanOrEqual(2.9, $elapsed);
+        $this->assertLessThan(6.0, $elapsed);
+        $this->assertSame('Unpaid', self::invoiceStatus($id));
+
+        $this->assertSame('paid', $this->sendCallback(self::callbackBody($id))['json']['result'] ?? null);
     }
 
     public function testAnInactiveModuleAnswers503SoCoolPayRetries(): void

@@ -15,6 +15,10 @@ use WHMCS\Database\Capsule;
  */
 function addInvoicePayment($invoiceId, $transactionId, $paymentAmount, $paymentFee, $gatewayModule)
 {
+    // Test hook (not WHMCS): simulates an admin deleting the invoice while a callback is being applied.
+    if ((string) \WHMCS\Config\Setting::getValue('HarnessDeleteInvoiceBeforePayment') === (string) (int) $invoiceId) {
+        Capsule::table('tblinvoices')->where('id', (int) $invoiceId)->delete();
+    }
     $invoice = Capsule::table('tblinvoices')->where('id', (int) $invoiceId)->first();
     if ($invoice === null) {
         return false;
