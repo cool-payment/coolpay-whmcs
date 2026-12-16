@@ -224,6 +224,54 @@ final class LinkTest extends TestCase
         $this->assertStringContainsString('CoolPay: Secret key mode sandbox belum diisi', (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description'));
     }
 
+    public function testAKeyUsedWithAnotherBodyMovesToTheNextAttempt(): void
+    {
+        // Attempt 1 was created but never stored, then the client's name changed: CoolPay refuses key -1 for
+        // 24 hours, so the invoice could not be paid without moving on.
+        $id = $this->invoice();
+        $this->transport
+            ->push(422, ['errorCode' => 'validation', 'message' => 'This idempotency key was already used for a different request.'])
+            ->push(201, self::sessionResponse('cs_02', 'tok_second'));
+
+        $html = $this->link($id);
+
+        $keys = array_map(static fn ($request) => (string) $request->getHeader('Idempotency-Key'), $this->transport->requests);
+        $this->assertCount(2, $keys);
+        $this->assertStringEndsWith('-' . $id . '-300000-sandbox-1', $keys[0]);
+        $this->assertStringEndsWith('-' . $id . '-300000-sandbox-2', $keys[1]);
+        $this->assertStringContainsString('data-coolpay-token="tok_second"', $html);
+        $this->assertSame(2, (int) Capsule::table(SessionStore::TABLE)->where('invoice_id', $id)->value('attempt'));
+    }
+
+    public function testRefusedKeysAreTriedFiveTimesThenTheCustomerSeesTheMessage(): void
+    {
+        $id = $this->invoice();
+        for ($i = 0; $i < 5; $i++) {
+            $this->transport->push(422, ['errorCode' => 'validation', 'message' => 'This idempotency key was already used for a different request.']);
+        }
+
+        $html = $this->link($id);
+
+        $this->assertCount(5, $this->transport->requests);
+        $this->assertStringEndsWith('-sandbox-5', (string) $this->transport->requests[4]->getHeader('Idempotency-Key'));
+        $this->assertStringContainsString('Pembayaran belum bisa dibuka', $html);
+        $this->assertSame(0, Capsule::table(SessionStore::TABLE)->count());
+    }
+
+    public function testAReplayedExpiredSessionIsNotShown(): void
+    {
+        $id = $this->invoice();
+        $this->transport
+            ->push(201, self::sessionResponse('cs_old', 'tok_old', 300000, time() - 3600))
+            ->push(201, self::sessionResponse('cs_02', 'tok_second'));
+
+        $html = $this->link($id);
+
+        $this->assertCount(2, $this->transport->requests);
+        $this->assertStringContainsString('data-coolpay-token="tok_second"', $html);
+        $this->assertSame('cs_02', Capsule::table(SessionStore::TABLE)->where('invoice_id', $id)->value('session_id'));
+    }
+
     public function testAnApiErrorShowsAMessageAndStoresNothing(): void
     {
         $this->setGateway(['allowedMethods' => 'va_unknown']);
@@ -235,6 +283,7 @@ final class LinkTest extends TestCase
         $this->assertStringContainsString('Pembayaran belum bisa dibuka', $html);
         $this->assertStringNotContainsString('<button', $html);
         $this->assertSame(0, Capsule::table(SessionStore::TABLE)->count());
+        $this->assertCount(1, $this->transport->requests); // other 422s are not retried
         $activity = (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description');
         $this->assertStringContainsString('CoolPay: Sesi pembayaran untuk invoice #' . $id . ' gagal dibuat', $activity);
         $this->assertStringContainsString('req_1', $activity);

@@ -4,6 +4,7 @@ namespace CoolPay\Whmcs;
 
 use CoolPay\Client;
 use CoolPay\Exception\CoolPayException;
+use CoolPay\Exception\ValidationException;
 use CoolPay\Util\CheckoutItems;
 use CoolPay\Util\Money;
 use CoolPay\Util\Phone;
@@ -28,6 +29,9 @@ final class CheckoutLink
 
     /** @var callable(): int */
     private $clock;
+
+    /** Idempotency keys tried per checkout before a refusal is passed on. */
+    private const MAX_TRIES = 5;
 
     public function __construct(Settings $settings, Lang $lang, SessionStore $store, ?callable $clock = null)
     {
@@ -129,21 +133,28 @@ final class CheckoutLink
         $client = Gateway::client($this->settings, (string) ($params['whmcsVersion'] ?? ''));
         $attempt = $this->store->nextAttempt($invoiceId, $amount, $mode);
         $body = $this->sessionBody($params, $invoiceId, $amount);
-        $key = sprintf(
-            'whmcs-%s-%d-%d-%s-%d',
-            substr(sha1((string) ($params['systemurl'] ?? '')), 0, 10),
-            $invoiceId,
-            $amount,
-            $mode,
-            $attempt
-        );
+        $site = substr(sha1((string) ($params['systemurl'] ?? '')), 0, 10);
 
-        try {
-            $session = $client->checkoutSessions->create($body, ['idempotency_key' => $key]);
-        } catch (CoolPayException $e) {
-            Gateway::debug($this->settings, 'CreateCheckoutSession', $body + ['idempotency_key' => $key], $e->getMessage());
+        // The attempt moves on when CoolPay refuses the key because it was used with another body (a session was
+        // created but not stored, then the invoice or client details changed at the same amount: that key would be
+        // refused for 24 hours), and when it replays a session that already expired. At most MAX_TRIES keys.
+        for ($try = 1; ; $try++, $attempt++) {
+            $key = sprintf('whmcs-%s-%d-%d-%s-%d', $site, $invoiceId, $amount, $mode, $attempt);
+            try {
+                $session = $client->checkoutSessions->create($body, ['idempotency_key' => $key]);
+            } catch (CoolPayException $e) {
+                Gateway::debug($this->settings, 'CreateCheckoutSession', $body + ['idempotency_key' => $key], $e->getMessage());
+                if ($e instanceof ValidationException && $e->isIdempotencyKeyReused() && $try < self::MAX_TRIES) {
+                    continue;
+                }
 
-            throw $e;
+                throw $e;
+            }
+            $expiresAt = is_string($session['expires_at'] ?? null) ? strtotime($session['expires_at']) : false;
+            if ($try >= self::MAX_TRIES || $expiresAt === false || $expiresAt > $now) {
+                break;
+            }
+            Gateway::debug($this->settings, 'CreateCheckoutSession', $body + ['idempotency_key' => $key], 'Replayed an expired session; trying the next attempt.');
         }
         if (!isset($session['id'], $session['token']) || !is_string($session['token']) || $session['token'] === '') {
             throw new \InvalidArgumentException('CoolPay answered without a session token.');
