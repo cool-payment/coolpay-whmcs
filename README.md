@@ -23,6 +23,8 @@ Modul payment gateway CoolPay untuk WHMCS. Pelanggan membayar invoice dengan QRI
 
 Anda juga perlu akun merchant CoolPay. Secret key dan callback secret ada di Dashboard CoolPay, menu **Integrasi**.
 
+**Satu akun CoolPay untuk satu instalasi WHMCS.** Satu akun punya satu URL callback, jadi WHMCS atau toko lain yang memakai akun yang sama tidak akan menerima callback pembayarannya. Pakai akun merchant terpisah untuk setiap instalasi atau toko.
+
 ## Pemasangan
 
 1. Unduh `coolpay-whmcs-<versi>.zip` lalu ekstrak.
@@ -47,7 +49,7 @@ Pakai file zip rilis, bukan salinan repo ini secara utuh. Folder lain di repo in
 | Callback secret live | Diawali `cp_live_whsec_`. |
 | Metode yang diizinkan | Kosongkan untuk menawarkan semua metode yang aktif di akun CoolPay Anda. Atau isi kode metode dipisah koma: `qris`, `va_bca`, `va_mandiri`, `va_bni`, `va_bri`, `va_permata`, `va_cimb`. |
 | Masa berlaku sesi (detik) | Bawaan 86400 (24 jam), paling sedikit 3600 (1 jam), paling lama 86400. Sesi yang tinggal kurang dari 20 menit diganti sesi baru saat invoice dibuka lagi. |
-| Awalan merchant_ref | Bawaan `INV-`, sehingga referensi di CoolPay menjadi `INV-<ID invoice>`. Jika satu akun CoolPay dipakai beberapa toko (misalnya WHMCS dan toko online), beri awalan berbeda untuk tiap toko. Jangan diubah selama masih ada invoice yang menunggu pembayaran: callback dengan awalan lama tidak dikenali lagi. |
+| Awalan merchant_ref | Bawaan `INV-`, sehingga referensi di CoolPay menjadi `INV-<ID invoice>`. Huruf, angka, titik, garis bawah, atau tanda minus, paling panjang 20, dan tidak boleh diakhiri angka (dengan angka di akhir, `INV1` + invoice 23 sama dengan `INV` + invoice 123); WHMCS menolak nilai lain saat disimpan. Jangan diubah selama masih ada invoice yang menunggu pembayaran: callback dengan awalan lama tidak dikenali lagi. |
 | Debug log | Mencatat permintaan ke CoolPay di Module Log (**Configuration > System Logs > Module Log**, aktifkan juga logging di halaman itu). Key dan token disamarkan. |
 | Convert To For Processing | Hanya muncul jika WHMCS Anda punya lebih dari satu mata uang. Biarkan kosong. CoolPay hanya untuk invoice yang memang dalam rupiah; invoice mata uang lain tidak menampilkan tombol bayar dan callback-nya tidak dicatat. |
 
@@ -72,7 +74,9 @@ Jawaban URL callback, untuk memeriksa riwayat callback di Dashboard CoolPay:
 | 401 | Tanda tangan tidak cocok dengan callback secret sandbox maupun live. |
 | 405 | Bukan permintaan `POST`. |
 | 500 | Callback secret mode aktif (Test Mode) kosong atau salah isi, atau pembayaran gagal dicatat. CoolPay mencoba lagi. |
-| 503 | Modul belum aktif, atau invoice sedang diproses callback lain. CoolPay mencoba lagi. |
+| 503 | Modul tidak aktif di WHMCS, atau invoice sedang diproses callback lain (callback menunggu paling lama 3 detik). CoolPay mencoba lagi. |
+
+CoolPay menunggu jawaban paling lama 10 detik; lewat dari itu pengiriman diulang dan menahan callback lain di antrean akun Anda. Karena itu callback modul ini tidak memanggil API CoolPay (keputusan diambil dari data yang tersimpan) dan menunggu kunci invoice paling lama 3 detik.
 
 ## Alur pembayaran
 
@@ -86,9 +90,10 @@ Aturan yang perlu Anda ketahui:
 - **Hanya invoice Unpaid atau Payment Pending** yang dilunasi otomatis. Pembayaran untuk invoice Cancelled, Draft, Refunded, atau Collections tidak dicatat; tercatat di Gateway Log dan Activity Log untuk Anda periksa.
 - **Callback yang sama datang lagi** (referensi yang sama): diabaikan, pembayaran tidak tercatat dua kali.
 - **Pembayaran ganda** (pembayaran kedua dengan referensi lain untuk invoice yang sudah lunas): tidak dicatat, tercatat "Pembayaran ganda" di Gateway Log dan Activity Log. Kembalikan dana pelanggan secara manual.
-- **Tagihan gagal atau kedaluwarsa**: hanya dicatat di Gateway Log. Invoice tetap belum dibayar dan pelanggan bisa membayar lagi dari halaman invoice. Status ini tidak pernah mengubah invoice yang sudah lunas.
+- **Tagihan gagal atau kedaluwarsa**: status ini berlaku untuk satu tagihan CoolPay, bukan untuk invoice. Pelanggan bisa memilih metode lain di sesi yang sama, dan tagihan sesi lama tetap bisa dibayar sampai sesi itu berakhir. Modul hanya mencatatnya di Gateway Log ("Tagihan gagal" atau "Tagihan kedaluwarsa"); invoice tidak pernah diubah, baik yang belum dibayar maupun yang sudah lunas.
+- **Beberapa sesi untuk satu invoice**: sesi yang tinggal kurang dari 20 menit (atau dengan nominal lain) diganti sesi baru, tetapi pembayaran pada sesi lama tetap dicatat bila nominalnya sama dengan salah satu sesi yang pernah dibuat modul untuk invoice itu. Sebelum mengganti sesi yang belum berakhir, modul membaca statusnya sekali di CoolPay; bila sudah dibayar, pelanggan melihat "Pembayaran Anda sudah diterima dan sedang dicatat" dan tidak diberi sesi baru. Panggilan ke CoolPay dari halaman invoice tidak diulang dan dibatasi 8 detik, supaya halaman tidak tertahan.
 - **Nominal**: hanya nominal yang memang dibuat modul ini untuk invoice itu yang diterima. Jika total invoice berubah (misalnya ada pembayaran sebagian atau item baru), membuka invoice lagi membuat sesi baru dengan sisa tagihan.
-- **Mode**: pembayaran sandbox tidak pernah melunasi invoice saat Test Mode tidak dicentang, dan pembayaran live tidak dicatat otomatis saat Test Mode dicentang. Callback mode lain dicatat "Mode lain, diabaikan" di Gateway Log; pembayaran yang diabaikan juga tercatat di Activity Log supaya bisa Anda periksa.
+- **Mode**: pembayaran sandbox tidak pernah melunasi invoice saat Test Mode tidak dicentang, dan pembayaran live tidak dicatat otomatis saat Test Mode dicentang. Callback mode lain dicatat "Mode lain, diabaikan" di Gateway Log. Pembayaran **live** yang diabaikan karena Test Mode masih dicentang juga tercatat di Activity Log dengan referensinya, supaya bisa Anda periksa dan catat manual.
 - **Pengembalian dana** tidak bisa dilakukan dari WHMCS. Kembalikan dana sendiri, lalu catat sebagai refund manual di invoice.
 
 ## Uji coba di sandbox
@@ -128,8 +133,10 @@ Buka **Billing > Gateway Log** dan cari baris CoolPay:
 | Mode tidak cocok | Field `sandbox` di callback tidak sesuai dengan callback secret yang menandatanganinya. Callback diabaikan. |
 | Nominal tidak cocok | Nominal pembayaran bukan nominal sesi yang dibuat modul untuk invoice itu. Juga tercatat di Activity Log. |
 | Mata uang tidak cocok | Invoice bukan dalam rupiah. |
-| Invoice tidak dikenal | merchant_ref memakai awalan lain (toko lain di akun yang sama, atau awalan sudah diubah). |
-| Invoice tidak ditemukan | Awalan cocok tetapi invoice dengan ID itu tidak ada. |
+| Invoice tidak dikenal | merchant_ref memakai awalan lain (awalan sudah diubah, atau akun CoolPay ini juga dipakai toko lain, yang tidak didukung). |
+| Invoice tidak ditemukan | Awalan cocok tetapi invoice dengan ID itu tidak ada atau sudah dihapus. Dijawab 200; bila uang sudah masuk, catat manual atau kembalikan dana. |
+| Tagihan gagal, Tagihan kedaluwarsa | Status satu tagihan CoolPay, bukan invoice. Invoice tidak diubah; pelanggan masih bisa membayar dengan metode lain. Tidak perlu tindakan. |
+| Invoice sedang diproses, dicoba lagi nanti | Callback lain untuk invoice yang sama sedang dicatat (ditunggu paling lama 3 detik). CoolPay mencoba lagi. |
 | Invoice tidak menunggu pembayaran | Invoice berstatus Cancelled, Draft, Refunded, atau Collections. Catat manual bila perlu. |
 | Pembayaran ganda | Invoice sudah lunas oleh transaksi lain. Kembalikan dana pelanggan. |
 | Gagal mencatat pembayaran | Kesalahan saat mencatat di WHMCS; detailnya di baris log. CoolPay mencoba lagi. |
@@ -138,6 +145,8 @@ Buka **Billing > Gateway Log** dan cari baris CoolPay:
 Riwayat callback dan tombol kirim ulang ada di Dashboard CoolPay, menu **Callback**. CoolPay mengulang callback yang gagal secara otomatis. Setelah penyebabnya diperbaiki, kirim ulang dari dashboard; callback yang sama tidak akan mencatat pembayaran dua kali.
 
 Modul ini tidak punya pengecekan berkala lewat cron: invoice hanya dilunasi oleh callback.
+
+**Menyembunyikan CoolPay sementara.** Jangan menonaktifkan modul di halaman Payment Gateways selama masih ada invoice yang bisa dibayar dengan CoolPay: callback untuk modul yang tidak aktif dijawab 503 oleh WHMCS, pembayaran tidak tercatat, dan antrean callback akun Anda tertahan. Untuk menyembunyikan CoolPay dari halaman pesanan, hilangkan centang **Show on Order Form** pada pengaturan modul; callback tetap diterima.
 
 ## Data yang disimpan modul
 
@@ -149,11 +158,13 @@ Untuk melepas modul: nonaktifkan CoolPay di halaman Payment Gateways, hapus keti
 
 ```bash
 composer install
-bin/sync-sdk.sh                 # salin ../coolpay-php ke modules/gateways/coolpay/lib/coolpay-php
+bin/sync-sdk.sh                 # salin coolpay-php dari commit di bin/coolpay-php.commit ke modules/gateways/coolpay/lib/coolpay-php
 vendor/bin/phpcs                # PHPCompatibility, PHP 7.4 ke atas, untuk folder modules/
 WHMCS_DB_ENV=/path/db.env vendor/bin/phpunit
 bin/build-zip.sh                # dist/coolpay-whmcs-<versi>.zip
 ```
+
+Library yang disertakan dikunci ke satu commit coolpay-php di `bin/coolpay-php.commit`. `bin/sync-sdk.sh` (juga dijalankan oleh `bin/build-zip.sh`) mengambil berkas dari commit itu, bukan dari working tree, dan berhenti bila `../coolpay-php` tidak punya commit itu atau HEAD-nya mengubah `src/`, `init.php`, atau `LICENSE`. Untuk pindah ke library yang lebih baru: tulis commit lengkapnya di `bin/coolpay-php.commit`, jalankan sync, uji, lalu commit.
 
 ### Harness uji (bukan WHMCS)
 
