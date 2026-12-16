@@ -53,7 +53,9 @@ Pakai file zip rilis, bukan salinan repo ini secara utuh. Folder lain di repo in
 
 Isi **kedua callback secret**, juga untuk mode yang tidak sedang Anda pakai. Sandbox dan live memakai satu URL callback dan satu antrean pengiriman: callback yang ditolak diulang sampai sekitar satu jam dan menahan semua callback sesudahnya, termasuk pembayaran live. Dengan kedua secret terisi, callback dari mode yang tidak dipakai tetap dikenali, dicatat "Mode lain, diabaikan" di Gateway Log, dan dijawab 200 tanpa mengubah invoice.
 
-Key yang dimasukkan ke kolom mode lain (misalnya `cp_live_sk_...` di kolom sandbox) dianggap kosong.
+Key yang dimasukkan ke kolom mode lain (misalnya `cp_live_sk_...` di kolom sandbox) dianggap kosong. Bila callback secret mode aktif kosong atau salah isi, callback dijawab 500 (CoolPay mengirim ulang) dan Activity Log menyebut kolom yang perlu diperbaiki, tanpa menampilkan isinya. Callback secret mode lain yang salah isi juga dicatat di Activity Log; nilainya tidak dipakai.
+
+Modul tidak pernah mencatat key di log. Di PHP 8.1, PHP tetap bisa menyertakan argumen fungsi (termasuk key) di stack trace exception; biarkan `zend.exception_ignore_args=On` di server produksi (nilai bawaan `php.ini-production`).
 
 ## Memasang URL callback
 
@@ -69,7 +71,7 @@ Jawaban URL callback, untuk memeriksa riwayat callback di Dashboard CoolPay:
 | 400 | Isi callback rusak. |
 | 401 | Tanda tangan tidak cocok dengan callback secret sandbox maupun live. |
 | 405 | Bukan permintaan `POST`. |
-| 500 | Tidak ada callback secret yang terisi dengan benar, atau pembayaran gagal dicatat. CoolPay mencoba lagi. |
+| 500 | Callback secret mode aktif (Test Mode) kosong atau salah isi, atau pembayaran gagal dicatat. CoolPay mencoba lagi. |
 | 503 | Modul belum aktif, atau invoice sedang diproses callback lain. CoolPay mencoba lagi. |
 
 ## Alur pembayaran
@@ -120,7 +122,8 @@ Buka **Billing > Gateway Log** dan cari baris CoolPay:
 |---|---|
 | (tidak ada baris) | Callback tidak sampai. Periksa URL callback di Dashboard CoolPay, firewall, WAF, Cloudflare, atau mode perawatan. |
 | Tanda tangan tidak valid | Callback secret di WHMCS berbeda dengan di Dashboard CoolPay, atau callback secret mode itu belum diisi. |
-| Rahasia callback belum diisi | Kedua kolom callback secret kosong atau salah isi (misalnya secret live di kolom sandbox). CoolPay mencoba lagi; setelah diperbaiki, kirim ulang dari dashboard. |
+| Rahasia callback belum diisi | Kolom callback secret untuk mode aktif (Test Mode) kosong. CoolPay mencoba lagi; setelah diisi, kirim ulang dari dashboard bila perlu. |
+| Rahasia callback salah isi | Kolom callback secret mode aktif berisi nilai lain, misalnya callback secret mode lain, secret key, atau teks dengan spasi. Activity Log menyebut kolomnya. CoolPay mencoba lagi. |
 | Mode lain, diabaikan | Callback dari mode yang tidak dipilih dengan Test Mode. Jika pembayaran itu memang harus dicatat, periksa Test Mode lalu catat manual. |
 | Mode tidak cocok | Field `sandbox` di callback tidak sesuai dengan callback secret yang menandatanganinya. Callback diabaikan. |
 | Nominal tidak cocok | Nominal pembayaran bukan nominal sesi yang dibuat modul untuk invoice itu. Juga tercatat di Activity Log. |
