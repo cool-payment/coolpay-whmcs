@@ -34,6 +34,14 @@ namespace WHMCS\Config {
     }
 }
 
+namespace WHMCS\Exception\Module {
+
+    /** WHMCS throws this from <module>_config_validate to refuse the settings with a message. */
+    class InvalidConfiguration extends \Exception
+    {
+    }
+}
+
 namespace {
     /** WHMCS's App::load_function('gateway') loads includes/gatewayfunctions.php, and so on. */
     class App

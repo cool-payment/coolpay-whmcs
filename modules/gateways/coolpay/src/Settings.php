@@ -198,12 +198,21 @@ final class Settings
         return max(self::MIN_LIFETIME, min(self::MAX_LIFETIME, (int) $value));
     }
 
-    /** The merchant_ref prefix: letters, digits, ".", "_" and "-", at most 20 characters; otherwise "INV-". */
+    /** The merchant_ref prefix when it is valid (see validPrefix()), otherwise "INV-". */
     public function prefix(): string
     {
         $value = $this->text('merchantRefPrefix');
 
-        return preg_match('/^[A-Za-z0-9._-]{1,20}$/', $value) === 1 ? $value : self::DEFAULT_PREFIX;
+        return self::validPrefix($value) ? $value : self::DEFAULT_PREFIX;
+    }
+
+    /**
+     * Letters, digits, ".", "_" and "-", at most 20 characters, ending with a character that is not a digit: with a
+     * digit at the end, "INV1" + invoice 23 and "INV" + invoice 123 would give the same merchant_ref.
+     */
+    public static function validPrefix(string $value): bool
+    {
+        return preg_match('/^[A-Za-z0-9._-]{0,19}[A-Za-z._-]$/', $value) === 1;
     }
 
     public function debug(): bool

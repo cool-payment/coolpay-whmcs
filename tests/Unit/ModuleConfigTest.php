@@ -49,6 +49,22 @@ final class ModuleConfigTest extends TestCase
         }
     }
 
+    public function testSavingAPrefixThatEndsWithADigitIsRefused(): void
+    {
+        coolpay_config_validate(['merchantRefPrefix' => 'INV-'] + $this->gatewaySettings());
+        coolpay_config_validate(['merchantRefPrefix' => ''] + $this->gatewaySettings());
+
+        $this->expectException(\WHMCS\Exception\Module\InvalidConfiguration::class);
+        $this->expectExceptionMessage('tidak boleh diakhiri angka');
+        coolpay_config_validate(['merchantRefPrefix' => 'INV1'] + $this->gatewaySettings());
+    }
+
+    public function testTheSettingsSayOneAccountServesOneInstall(): void
+    {
+        $this->assertStringContainsString('Satu akun CoolPay hanya untuk satu instalasi WHMCS', coolpay_config()['sandboxCallbackSecret']['Description']);
+        $this->assertStringContainsString('tidak boleh diakhiri angka', coolpay_config()['merchantRefPrefix']['Description']);
+    }
+
     public function testConfigShowsTheCallbackUrlFromTheSystemUrl(): void
     {
         foreach (['sandboxCallbackSecret', 'liveCallbackSecret'] as $field) {

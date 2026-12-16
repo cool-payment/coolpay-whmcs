@@ -69,6 +69,18 @@ final class SettingsTest extends TestCase
         $this->assertSame('INV-', (new Settings(['merchantRefPrefix' => str_repeat('A', 21)]))->prefix());
     }
 
+    public function testThePrefixMustNotEndWithADigit(): void
+    {
+        // With a digit at the end, "INV1" + invoice 23 and "INV" + invoice 123 would be the same merchant_ref.
+        foreach (['INV-', 'HOST_', 'A', 'inv.', 'TAGIHAN-2026-X', str_repeat('A', 20)] as $good) {
+            $this->assertTrue(Settings::validPrefix($good), $good);
+        }
+        foreach (['INV1', 'INV-2026', '7', '', 'INV 1-', str_repeat('A', 21), 'INV/'] as $bad) {
+            $this->assertFalse(Settings::validPrefix($bad), $bad);
+        }
+        $this->assertSame('INV-', (new Settings(['merchantRefPrefix' => 'INV1']))->prefix());
+    }
+
     public function testEndpointsMustUseHttpsExceptOnLoopback(): void
     {
         $this->assertSame('https://api.example.test', Settings::baseUrl('https://api.example.test/'));

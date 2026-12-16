@@ -70,7 +70,7 @@ function coolpay_config()
             'Type' => 'password',
             'Size' => '60',
             'Default' => '',
-            'Description' => $e('cp_test_whsec_... Isi juga bila Anda memakai live, supaya callback uji tidak ditolak. URL callback untuk Dashboard CoolPay: ' . $callbackUrl),
+            'Description' => $e('cp_test_whsec_... Isi juga bila Anda memakai live, supaya callback uji tidak ditolak. Satu akun CoolPay hanya untuk satu instalasi WHMCS. URL callback untuk Dashboard CoolPay: ' . $callbackUrl),
         ],
         'liveSecretKey' => [
             'FriendlyName' => 'Secret key live',
@@ -105,7 +105,7 @@ function coolpay_config()
             'Type' => 'text',
             'Size' => '20',
             'Default' => Settings::DEFAULT_PREFIX,
-            'Description' => 'Ditambah ID invoice, misalnya INV-123. Huruf, angka, titik, garis bawah, atau tanda minus, paling panjang 20. Jangan diubah selama masih ada invoice yang menunggu pembayaran.',
+            'Description' => 'Ditambah ID invoice, misalnya INV-123. Huruf, angka, titik, garis bawah, atau tanda minus, paling panjang 20, dan tidak boleh diakhiri angka. Jangan diubah selama masih ada invoice yang menunggu pembayaran.',
         ],
         'debugLog' => [
             'FriendlyName' => 'Debug log',
@@ -113,6 +113,23 @@ function coolpay_config()
             'Description' => 'Catat permintaan ke CoolPay di Module Log (kunci dan token disamarkan).',
         ],
     ];
+}
+
+/**
+ * Checks the settings when the admin saves them (WHMCS 8 calls <module>_config_validate). Values are never echoed.
+ *
+ * @param array<string, mixed> $params the submitted settings
+ *
+ * @throws \WHMCS\Exception\Module\InvalidConfiguration
+ */
+function coolpay_config_validate(array $params)
+{
+    $prefix = trim((string) ($params['merchantRefPrefix'] ?? ''), " \t\n\r\0\x0B");
+    if ($prefix !== '' && !Settings::validPrefix($prefix)) {
+        throw new \WHMCS\Exception\Module\InvalidConfiguration(
+            'Awalan merchant_ref hanya boleh berisi huruf, angka, titik, garis bawah, atau tanda minus, paling panjang 20, dan tidak boleh diakhiri angka (contoh: INV-).'
+        );
+    }
 }
 
 /**
