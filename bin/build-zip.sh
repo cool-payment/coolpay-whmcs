@@ -5,8 +5,9 @@
 #   modules/gateways/coolpay.php
 #   modules/gateways/coolpay/            (module classes, lang/, lib/coolpay-php = the bundled CoolPay PHP library)
 #   modules/gateways/callback/coolpay.php
-# plus README.md, CHANGELOG.md and LICENSE at the top. The library is synced from ../coolpay-php first unless
-# SKIP_SDK_SYNC=1 (then the committed copy is used).
+# plus README.md, CHANGELOG.md and LICENSE at the top. The library is synced first from the coolpay-php commit pinned
+# in bin/coolpay-php.commit (bin/sync-sdk.sh stops when ../coolpay-php is not at that library code) unless
+# SKIP_SDK_SYNC=1; either way the bundled copy must name the pinned commit.
 #
 # Environment:
 #   PHP            PHP binary with the zip extension (default: php on PATH, or the plugin lab binary)
@@ -32,6 +33,10 @@ PHP="$(pick_php)"
 if [[ "${SKIP_SDK_SYNC:-0}" != "1" ]]; then
   "${ROOT}/bin/sync-sdk.sh" "${COOLPAY_PHP:-${ROOT}/../coolpay-php}"
 fi
+
+PIN="$(tr -d '[:space:]' <"${ROOT}/bin/coolpay-php.commit")"
+grep -q "(${PIN:0:7})\$" "${ROOT}/modules/gateways/coolpay/lib/coolpay-php/VERSION" \
+  || { echo "The bundled coolpay-php is not the pinned commit ${PIN:0:7}: run bin/sync-sdk.sh" >&2; exit 1; }
 
 VERSION="$(sed -n "s/.*const VERSION = '\([^']*\)'.*/\1/p" "${ROOT}/modules/gateways/coolpay/src/Settings.php" | head -1)"
 [[ -n "${VERSION}" ]] || { echo "No VERSION in Settings.php" >&2; exit 1; }
