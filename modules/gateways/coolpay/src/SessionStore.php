@@ -57,6 +57,19 @@ final class SessionStore
         return $row instanceof \stdClass ? $row : null;
     }
 
+    /** The newest session of this invoice and mode (any amount) that has not reached its end, or null. */
+    public function latestOpen(int $invoiceId, string $mode, int $now): ?\stdClass
+    {
+        $row = Capsule::table(self::TABLE)
+            ->where('invoice_id', $invoiceId)
+            ->where('mode', $mode)
+            ->where('expires_at', '>', gmdate('Y-m-d H:i:s', $now))
+            ->orderBy('id', 'desc')
+            ->first();
+
+        return $row instanceof \stdClass ? $row : null;
+    }
+
     public function nextAttempt(int $invoiceId, int $amount, string $mode): int
     {
         $max = Capsule::table(self::TABLE)

@@ -25,10 +25,10 @@ final class Gateway
     {
         $options = [
             'base_url' => Settings::apiBase(),
-            // The invoice page waits for this call: fail fast instead of holding the page.
-            'timeout' => 15,
-            'connect_timeout' => 5,
-            'max_retries' => 1,
+            // Only used inside a client's invoice page request (never in the callback): fail fast, no retries.
+            'timeout' => 8,
+            'connect_timeout' => 3,
+            'max_retries' => 0,
             'app_info' => [
                 'name' => 'CoolPay-WHMCS',
                 'version' => Settings::VERSION,

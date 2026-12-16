@@ -75,6 +75,9 @@ final class CheckoutLink
 
         try {
             $token = $this->token($params, $invoiceId, $amount, $mode);
+            if ($token === null) {
+                return $this->notice('processing');
+            }
         } catch (CoolPayException $e) {
             $this->activity('Sesi pembayaran untuk invoice #' . $invoiceId . ' gagal dibuat: ' . $e->getMessage());
 
@@ -116,9 +119,11 @@ final class CheckoutLink
     }
 
     /**
+     * The session token to pay with, or null when the invoice's open session is already paid (the callback records it).
+     *
      * @param array<string, mixed> $params
      */
-    private function token(array $params, int $invoiceId, int $amount, string $mode): string
+    private function token(array $params, int $invoiceId, int $amount, string $mode): ?string
     {
         SessionStore::ensureTable();
         $now = ($this->clock)();
@@ -131,6 +136,9 @@ final class CheckoutLink
         }
 
         $client = Gateway::client($this->settings, (string) ($params['whmcsVersion'] ?? ''));
+        if ($this->openSessionIsPaid($client, $invoiceId, $mode, $now)) {
+            return null;
+        }
         $attempt = $this->store->nextAttempt($invoiceId, $amount, $mode);
         $body = $this->sessionBody($params, $invoiceId, $amount);
         $site = substr(sha1((string) ($params['systemurl'] ?? '')), 0, 10);
@@ -170,6 +178,29 @@ final class CheckoutLink
         $this->store->save($invoiceId, $amount, $mode, $attempt, $session, $now);
 
         return $session['token'];
+    }
+
+    /**
+     * Before a session is replaced (under 20 minutes left, or another amount): its bills stay payable until its own end,
+     * so read it once. When it is completed, the customer already paid and must not get a new session; the callback
+     * records the payment. A failed read creates the new session anyway (a second payment is flagged by the callback).
+     */
+    private function openSessionIsPaid(Client $client, int $invoiceId, string $mode, int $now): bool
+    {
+        $open = $this->store->latestOpen($invoiceId, $mode, $now);
+        if ($open === null) {
+            return false;
+        }
+        try {
+            $read = $client->checkoutSessions->retrieve((string) $open->session_id);
+        } catch (CoolPayException | \InvalidArgumentException $e) {
+            Gateway::debug($this->settings, 'RetrieveCheckoutSession', ['id' => $open->session_id], $e->getMessage());
+
+            return false;
+        }
+        Gateway::debug($this->settings, 'RetrieveCheckoutSession', ['id' => $open->session_id], ['status' => $read['status'] ?? null]);
+
+        return ($read['status'] ?? null) === 'completed';
     }
 
     /**

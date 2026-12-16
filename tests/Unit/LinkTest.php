@@ -74,14 +74,47 @@ final class LinkTest extends TestCase
     {
         $id = $this->invoice();
         $this->storeSession($id, 300000, 'sandbox', time() + 600, 1, 'cs_old');
+        $this->transport->push(200, ['status' => 'open'] + self::sessionResponse('cs_old', 'tok_old', 300000, time() + 600));
         $this->transport->push(201, self::sessionResponse('cs_02', 'tok_second'));
 
         $html = $this->link($id);
 
-        $this->assertCount(1, $this->transport->requests);
-        $this->assertStringEndsWith('-' . $id . '-300000-sandbox-2', (string) $this->transport->requests[0]->getHeader('Idempotency-Key'));
+        // The old session is read first (it is still payable), then replaced.
+        $this->assertCount(2, $this->transport->requests);
+        $this->assertSame('GET', $this->transport->requests[0]->getMethod());
+        $this->assertStringEndsWith('/v1/checkout/sessions/cs_old', $this->transport->requests[0]->getUrl());
+        $this->assertStringEndsWith('-' . $id . '-300000-sandbox-2', (string) $this->transport->requests[1]->getHeader('Idempotency-Key'));
         $this->assertStringContainsString('data-coolpay-token="tok_second"', $html);
         $this->assertSame(2, Capsule::table(SessionStore::TABLE)->where('invoice_id', $id)->count());
+    }
+
+    public function testAPaidSessionCloseToItsEndIsNotReplaced(): void
+    {
+        // The customer paid on the old session and the callback has not arrived yet: no second session to pay again.
+        $id = $this->invoice();
+        $this->storeSession($id, 300000, 'sandbox', time() + 600, 1, 'cs_old');
+        $this->transport->push(200, ['status' => 'completed'] + self::sessionResponse('cs_old', 'tok_old', 300000, time() + 600));
+
+        $html = $this->link($id);
+
+        $this->assertCount(1, $this->transport->requests);
+        $this->assertSame('GET', $this->transport->requests[0]->getMethod());
+        $this->assertStringContainsString('Pembayaran Anda sudah diterima dan sedang dicatat', $html);
+        $this->assertStringNotContainsString('<button', $html);
+        $this->assertSame(1, Capsule::table(SessionStore::TABLE)->where('invoice_id', $id)->count());
+    }
+
+    public function testAFailedReadOfTheOldSessionStillGivesANewSession(): void
+    {
+        $id = $this->invoice();
+        $this->storeSession($id, 300000, 'sandbox', time() + 600, 1, 'cs_old');
+        $this->transport->push(503, ['errorCode' => 'unavailable', 'message' => 'down']);
+        $this->transport->push(201, self::sessionResponse('cs_02', 'tok_second'));
+
+        $html = $this->link($id);
+
+        $this->assertCount(2, $this->transport->requests);
+        $this->assertStringContainsString('data-coolpay-token="tok_second"', $html);
     }
 
     public function testANewAmountGetsItsOwnSessionAndOneFallbackLine(): void
@@ -90,14 +123,15 @@ final class LinkTest extends TestCase
         $this->storeSession($id, 300000);
         // A partial payment of Rp 50.000 was recorded: the balance no longer matches the invoice lines.
         Capsule::table('tblaccounts')->insert(['userid' => 1, 'gateway' => 'banktransfer', 'date' => date('Y-m-d H:i:s'), 'description' => 'Invoice Payment', 'amountin' => 50000, 'fees' => 0, 'transid' => 'BT-1', 'invoiceid' => $id]);
+        $this->transport->push(200, self::sessionResponse('cs_1', 'tok_1'));
         $this->transport->push(201, self::sessionResponse('cs_03', 'tok_rest', 250000));
 
         $this->link($id);
 
-        $body = $this->transport->body();
+        $body = $this->transport->body(1);
         $this->assertSame(250000, $body['amount']);
         $this->assertSame([['name' => 'Tagihan #' . $id, 'qty' => 1, 'price' => 250000]], $body['items']);
-        $this->assertStringEndsWith('-' . $id . '-250000-sandbox-1', (string) $this->transport->requests[0]->getHeader('Idempotency-Key'));
+        $this->assertStringEndsWith('-' . $id . '-250000-sandbox-1', (string) $this->transport->requests[1]->getHeader('Idempotency-Key'));
     }
 
     public function testLinesThatDoNotAddUpBecomeOneLineWithTheInvoiceNumber(): void
@@ -270,6 +304,20 @@ final class LinkTest extends TestCase
         $this->assertCount(2, $this->transport->requests);
         $this->assertStringContainsString('data-coolpay-token="tok_second"', $html);
         $this->assertSame('cs_02', Capsule::table(SessionStore::TABLE)->where('invoice_id', $id)->value('session_id'));
+    }
+
+    public function testThePageCallsCoolPayOnceWithAShortTimeout(): void
+    {
+        // A client's page request: no retries, short timeouts, so a slow CoolPay never holds the invoice page.
+        $id = $this->invoice();
+        $this->transport->push(503, ['errorCode' => 'unavailable', 'message' => 'down']);
+
+        $html = $this->link($id);
+
+        $this->assertCount(1, $this->transport->requests);
+        $this->assertSame(8.0, $this->transport->requests[0]->getTimeout());
+        $this->assertSame(3.0, $this->transport->requests[0]->getConnectTimeout());
+        $this->assertStringContainsString('Pembayaran belum bisa dibuka', $html);
     }
 
     public function testAnApiErrorShowsAMessageAndStoresNothing(): void

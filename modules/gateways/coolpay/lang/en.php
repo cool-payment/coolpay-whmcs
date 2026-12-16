@@ -9,6 +9,7 @@ return [
     'amount_too_low' => 'The minimum CoolPay payment is :min. Please choose another payment method.',
     'amount_too_high' => 'The maximum CoolPay payment is :max. Please choose another payment method.',
     'not_configured' => 'CoolPay is not ready yet. Please contact us.',
+    'processing' => 'Your payment has been received and is being recorded. Reload this page in a moment.',
     'unavailable' => 'The payment cannot be opened right now. Reload this page in a moment or contact us.',
     'script_error' => 'The payment cannot be opened. Reload this page.',
     'closed' => 'The payment window was closed. You can pay again at any time before the invoice is due.',
