@@ -36,6 +36,10 @@ fi
 VERSION="$(sed -n "s/.*const VERSION = '\([^']*\)'.*/\1/p" "${ROOT}/modules/gateways/coolpay/src/Settings.php" | head -1)"
 [[ -n "${VERSION}" ]] || { echo "No VERSION in Settings.php" >&2; exit 1; }
 
+# Entry times in the zip: the HEAD commit time (or SOURCE_DATE_EPOCH), so the same commit builds the same zip.
+MTIME="${SOURCE_DATE_EPOCH:-$(git -C "${ROOT}" log -1 --format=%ct 2>/dev/null || true)}"
+[[ "${MTIME}" =~ ^[0-9]+$ ]] || { echo "No commit time: build from a git checkout or set SOURCE_DATE_EPOCH" >&2; exit 1; }
+
 STAGE="${ROOT}/build/zip"
 ZIP="${ROOT}/dist/coolpay-whmcs-${VERSION}.zip"
 rm -rf "${STAGE}"
@@ -61,9 +65,9 @@ $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($stage, Fi
 $list = [];
 foreach ($files as $file) { $list[] = substr($file->getPathname(), strlen($stage) + 1); }
 sort($list);
-foreach ($list as $name) { $zip->addFile($stage . "/" . $name, $name); $zip->setMtimeName($name, 1765843200); }
+foreach ($list as $name) { $zip->addFile($stage . "/" . $name, $name); $zip->setMtimeName($name, (int) $argv[3]); }
 $zip->close();
-' "${STAGE}" "${ZIP}"
+' "${STAGE}" "${ZIP}" "${MTIME}"
 
 # The zip must hold the three entry points and the bundled library, and nothing from development.
 listing="$(unzip -Z1 "${ZIP}")"
