@@ -123,8 +123,29 @@ final class SettingsTest extends TestCase
         $this->assertSame('', $settings->secretKey());
         $this->assertNull($settings->mode());
         $this->assertSame([], $settings->callbackSecrets());
-        $this->assertSame(['sandboxSecretKey', 'sandboxCallbackSecret', 'liveCallbackSecret'], $settings->misplacedFields());
+        $this->assertSame('other_mode', $settings->callbackSecretProblem('sandbox'));
+        $this->assertSame('other_mode', $settings->callbackSecretProblem('live'));
         $this->assertSame(['cp_live_sk_livekey', 'cp_live_whsec_livesecret', 'cp_test_whsec_x'], $settings->allSecrets());
+    }
+
+    public function testTheProblemOfACallbackSecretFieldIsNamedWithoutItsValue(): void
+    {
+        $problems = [
+            '' => 'empty',
+            'cp_test_whsec_ok' => null,
+            " cp_test_whsec_ok\n" => null,
+            'cp_live_whsec_x' => 'other_mode',
+            'cp_test_sk_x' => 'secret_key',
+            'cp_live_sk_x' => 'secret_key',
+            'whsec_x' => 'malformed',
+            'cp_test_whsec_has space' => 'malformed',
+            'cp_test_whsec_' => 'malformed',
+        ];
+        foreach ($problems as $value => $problem) {
+            $this->assertSame($problem, (new Settings(['sandboxCallbackSecret' => (string) $value]))->callbackSecretProblem('sandbox'), var_export($value, true));
+        }
+        $this->assertSame('Callback secret sandbox', Settings::callbackSecretLabel('sandbox'));
+        $this->assertSame('Callback secret live', Settings::callbackSecretLabel('live'));
     }
 
     public function testOnlyOnePairCanBeFilledIn(): void

@@ -136,23 +136,37 @@ final class Settings
     }
 
     /**
-     * Names of key fields that are filled in but hold no value of their mode (for example a live key in the
-     * sandbox field), for the admin.
-     *
-     * @return list<string>
+     * Why the callback secret of a mode cannot be used, or null when it can: `empty`, `other_mode` (the other
+     * mode's callback secret), `secret_key` (a secret key instead of a callback secret), or `malformed` (no
+     * cp_test_whsec_/cp_live_whsec_ prefix, or whitespace inside). Never returns the value.
      */
-    public function misplacedFields(): array
+    public function callbackSecretProblem(string $mode): ?string
     {
-        $fields = [];
-        foreach (self::PAIRS as $mode => $pair) {
-            foreach ($pair as $kind => $field) {
-                if ($this->text($field[0]) !== '' && $this->pairValue($mode, $kind) === '') {
-                    $fields[] = $field[0];
-                }
-            }
+        if (!isset(self::PAIRS[$mode])) {
+            return 'malformed';
+        }
+        $value = $this->text(self::PAIRS[$mode]['callbackSecret'][0]);
+        if ($value === '') {
+            return 'empty';
+        }
+        if ($this->callbackSecretFor($mode) !== '') {
+            return null;
+        }
+        $secretMode = Webhook::secretMode($value);
+        if ($secretMode !== null && $secretMode !== $mode) {
+            return 'other_mode';
+        }
+        if (strpos($value, 'cp_test_sk_') === 0 || strpos($value, 'cp_live_sk_') === 0) {
+            return 'secret_key';
         }
 
-        return $fields;
+        return 'malformed';
+    }
+
+    /** The admin label of a mode's callback secret field, as in the gateway settings. */
+    public static function callbackSecretLabel(string $mode): string
+    {
+        return 'Callback secret ' . ($mode === Client::MODE_LIVE ? 'live' : 'sandbox');
     }
 
     /**

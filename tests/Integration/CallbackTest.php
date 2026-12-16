@@ -378,14 +378,32 @@ final class CallbackTest extends TestCase
     }
 
     /**
-     * @return array<string, array{array<string, string>}>
+     * @return array<string, array{array<string, string>, string, string}>
      */
     public static function unusableCallbackSecrets(): array
     {
         return [
-            'empty' => [['sandboxCallbackSecret' => '']],
-            'live secret in the sandbox field' => [['sandboxCallbackSecret' => self::LIVE_CALLBACK_SECRET]],
-            'no mode prefix' => [['sandboxCallbackSecret' => 'whsec_plain_secret']],
+            'empty' => [['sandboxCallbackSecret' => ''], 'Rahasia callback belum diisi', 'Kolom Callback secret sandbox kosong.'],
+            'empty while the live one is set' => [
+                ['sandboxCallbackSecret' => '', 'liveCallbackSecret' => self::LIVE_CALLBACK_SECRET],
+                'Rahasia callback belum diisi',
+                'Kolom Callback secret sandbox kosong.',
+            ],
+            'live secret in the sandbox field' => [
+                ['sandboxCallbackSecret' => self::LIVE_CALLBACK_SECRET],
+                'Rahasia callback salah isi',
+                'Kolom Callback secret sandbox berisi callback secret mode live.',
+            ],
+            'secret key in the callback field' => [
+                ['sandboxCallbackSecret' => self::SECRET_KEY],
+                'Rahasia callback salah isi',
+                'Kolom Callback secret sandbox berisi secret key, bukan callback secret.',
+            ],
+            'no mode prefix' => [
+                ['sandboxCallbackSecret' => 'whsec_plain_secret'],
+                'Rahasia callback salah isi',
+                'Kolom Callback secret sandbox tidak diawali cp_test_whsec_ atau berisi spasi.',
+            ],
         ];
     }
 
@@ -393,7 +411,7 @@ final class CallbackTest extends TestCase
      * @param array<string, string> $settings
      */
     #[DataProvider('unusableCallbackSecrets')]
-    public function testWithoutAUsableCallbackSecretCallbacksAreRetriedLater(array $settings): void
+    public function testWithoutAUsableCallbackSecretForTheActiveModeCallbacksAreRetriedLater(array $settings, string $result, string $note): void
     {
         $this->setGateway($settings);
         $id = $this->invoice();
@@ -401,12 +419,33 @@ final class CallbackTest extends TestCase
 
         $response = $this->sendCallback(self::callbackBody($id));
 
-        // 500 so CoolPay delivers it again once the admin fixes the settings, instead of losing a payment.
+        // 500 so CoolPay delivers it again once the admin fixes the field, instead of dropping a payment after 401s.
         $this->assertSame(500, $response['status']);
         $this->assertSame(['error' => 'not_configured'], $response['json']);
         $this->assertSame('Unpaid', self::invoiceStatus($id));
-        $this->assertSame(['Rahasia callback belum diisi'], self::logResults());
-        $this->assertStringContainsString('CoolPay: Callback ditolak karena callback secret', (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description'));
+        $this->assertSame([$result], self::logResults());
+        $activity = (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description');
+        $this->assertStringContainsString('CoolPay: Callback belum bisa diterima. ' . $note, $activity);
+        $this->assertStringContainsString('Mode aktif: sandbox', $activity);
+        foreach ([self::LIVE_CALLBACK_SECRET, self::SECRET_KEY, 'whsec_plain_secret'] as $value) {
+            $this->assertStringNotContainsString($value, $activity);
+            $this->assertStringNotContainsString($value, self::lastLogData());
+        }
+    }
+
+    public function testABrokenSecretOfTheOtherModeIsReportedButPaymentsStillWork(): void
+    {
+        $this->setGateway(['liveCallbackSecret' => self::CALLBACK_SECRET]);
+        $id = $this->invoice();
+        $this->storeSession($id, 300000);
+
+        $response = $this->sendCallback(self::callbackBody($id));
+
+        $this->assertSame('paid', $response['json']['result'] ?? null);
+        $this->assertSame('Paid', self::invoiceStatus($id));
+        $activity = Capsule::table('tblactivitylog')->pluck('description')->map(static fn ($d) => (string) $d)->all();
+        $this->assertNotEmpty(array_filter($activity, static fn (string $d): bool => str_contains($d, 'Kolom Callback secret live berisi callback secret mode sandbox. Nilai itu tidak dipakai')));
+        $this->assertStringNotContainsString(self::CALLBACK_SECRET, implode("\n", $activity));
     }
 
     public function testTwoDifferentPaymentsAtTheSameMomentPayTheInvoiceOnce(): void

@@ -54,15 +54,25 @@ final class CallbackHandler
             return new CallbackResult(405, ['error' => 'method_not_allowed']);
         }
 
-        $secrets = $this->settings->callbackSecrets();
-        if ($secrets === []) {
-            $note = 'Isi callback secret sandbox dan live di Configuration > System Settings > Payment Gateways > CoolPay. '
-                . 'Callback dijawab 500 supaya CoolPay mengirim ulang setelah pengaturan diperbaiki.';
-            $this->log(['catatan' => $note], 'Rahasia callback belum diisi');
-            self::activity('Callback ditolak karena callback secret belum diisi atau salah format. ' . $note);
+        // Without a usable callback secret for the active mode, a real payment could only be refused with 401 and
+        // dropped after CoolPay's retries; 500 keeps it coming back until the admin fixes the setting.
+        $active = $this->settings->activeMode();
+        $problem = $this->settings->callbackSecretProblem($active);
+        if ($problem !== null) {
+            $note = self::secretProblemNote($active, $problem) . ' Mode aktif: ' . $active . ' (Test Mode). Callback dijawab 500 supaya '
+                . 'CoolPay mengirim ulang setelah kolom itu diperbaiki di Configuration > System Settings > Payment Gateways > CoolPay.';
+            $this->log(['catatan' => $note], $problem === 'empty' ? 'Rahasia callback belum diisi' : 'Rahasia callback salah isi');
+            self::activity('Callback belum bisa diterima. ' . $note);
 
             return new CallbackResult(500, ['error' => 'not_configured']);
         }
+        $other = $active === 'sandbox' ? 'live' : 'sandbox';
+        $otherProblem = $this->settings->callbackSecretProblem($other);
+        if ($otherProblem !== null && $otherProblem !== 'empty') {
+            self::activity(self::secretProblemNote($other, $otherProblem) . ' Nilai itu tidak dipakai: callback mode ' . $other
+                . ' dijawab 401 dan menahan antrean callback sampai kolom itu diperbaiki.');
+        }
+        $secrets = $this->settings->callbackSecrets();
 
         try {
             $payload = Webhook::constructEvent($rawBody, $signature, $secrets);
@@ -287,6 +297,22 @@ final class CallbackHandler
         return (string) preg_replace_callback('/cp_(test|live)_(sk|whsec)_[A-Za-z0-9_-]+/', static function (array $m): string {
             return 'cp_' . $m[1] . '_' . $m[2] . '_****' . substr($m[0], -4);
         }, $value);
+    }
+
+    /** What is wrong with a callback secret field, for the admin; names the field, never the value. */
+    private static function secretProblemNote(string $mode, string $problem): string
+    {
+        $field = 'Kolom ' . Settings::callbackSecretLabel($mode);
+        switch ($problem) {
+            case 'empty':
+                return $field . ' kosong.';
+            case 'other_mode':
+                return $field . ' berisi callback secret mode ' . ($mode === 'live' ? 'sandbox' : 'live') . '.';
+            case 'secret_key':
+                return $field . ' berisi secret key, bukan callback secret.';
+            default:
+                return $field . ' tidak diawali ' . ($mode === 'live' ? 'cp_live_whsec_' : 'cp_test_whsec_') . ' atau berisi spasi.';
+        }
     }
 
     private static function ok(string $result): CallbackResult
