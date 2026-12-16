@@ -62,7 +62,9 @@ final class CheckoutLink
 
         $mode = $this->settings->mode();
         if ($mode === null) {
-            $this->activity('Kunci rahasia (secret key) belum diisi atau bukan kunci CoolPay.');
+            $active = $this->settings->activeMode();
+            $this->activity('Secret key mode ' . $active . ' belum diisi atau bukan kunci ' . $active
+                . ($active === 'sandbox' ? ' (cp_test_sk_...)' : ' (cp_live_sk_...)') . '. Mode dipilih dengan Test Mode.');
 
             return $this->notice('not_configured');
         }

@@ -214,14 +214,14 @@ final class LinkTest extends TestCase
 
     public function testWithoutASecretKeyTheCustomerSeesAMessageAndTheAdminAnActivityLogLine(): void
     {
-        $this->setGateway(['secretKey' => '']);
+        $this->setGateway(['sandboxSecretKey' => '']);
         $id = $this->invoice();
 
         $html = $this->link($id);
 
         $this->assertStringContainsString('Pembayaran CoolPay belum siap dipakai', $html);
         $this->assertSame([], $this->transport->requests);
-        $this->assertStringContainsString('CoolPay: Kunci rahasia', (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description'));
+        $this->assertStringContainsString('CoolPay: Secret key mode sandbox belum diisi', (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description'));
     }
 
     public function testAnApiErrorShowsAMessageAndStoresNothing(): void
@@ -271,7 +271,7 @@ final class LinkTest extends TestCase
     {
         $id = $this->invoice();
         $this->storeSession($id, 300000, 'sandbox');
-        $this->setGateway(['secretKey' => self::LIVE_KEY]);
+        $this->useLiveMode();
         $this->transport->push(201, self::sessionResponse('cs_live', 'tok_live'));
 
         $html = $this->link($id);

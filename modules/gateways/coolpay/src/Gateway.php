@@ -73,8 +73,9 @@ final class Gateway
         if (!$settings->debug() || !function_exists('logModuleCall')) {
             return;
         }
-        $replaceVars[] = $settings->secretKey();
-        $replaceVars[] = $settings->callbackSecret();
+        foreach ($settings->allSecrets() as $secret) {
+            $replaceVars[] = $secret;
+        }
         $replaceVars = array_values(array_filter($replaceVars, static function ($value) {
             return is_string($value) && strlen($value) >= 8;
         }));

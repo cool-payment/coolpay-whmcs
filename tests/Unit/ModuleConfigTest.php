@@ -23,10 +23,18 @@ final class ModuleConfigTest extends TestCase
     {
         $config = coolpay_config();
 
-        $this->assertSame(['FriendlyName', 'secretKey', 'callbackSecret', 'allowedMethods', 'sessionLifetime', 'merchantRefPrefix', 'debugLog'], array_keys($config));
+        $this->assertSame([
+            'FriendlyName', 'testMode', 'sandboxSecretKey', 'sandboxCallbackSecret', 'liveSecretKey', 'liveCallbackSecret',
+            'allowedMethods', 'sessionLifetime', 'merchantRefPrefix', 'debugLog',
+        ], array_keys($config));
         $this->assertSame(['Type' => 'System', 'Value' => 'CoolPay'], $config['FriendlyName']);
-        $this->assertSame('password', $config['secretKey']['Type']);
-        $this->assertSame('password', $config['callbackSecret']['Type']);
+        $this->assertSame('yesno', $config['testMode']['Type']);
+        $this->assertSame('Test Mode', $config['testMode']['FriendlyName']);
+        foreach (['sandboxSecretKey', 'sandboxCallbackSecret', 'liveSecretKey', 'liveCallbackSecret'] as $field) {
+            $this->assertSame('password', $config[$field]['Type'], $field);
+        }
+        $this->assertStringContainsString('cp_test_sk_', $config['sandboxSecretKey']['Description']);
+        $this->assertStringContainsString('cp_live_whsec_', $config['liveCallbackSecret']['Description']);
         $this->assertSame('text', $config['allowedMethods']['Type']);
         $this->assertStringContainsString('qris, va_bca', $config['allowedMethods']['Description']);
         $this->assertSame('86400', $config['sessionLifetime']['Default']);
@@ -43,17 +51,19 @@ final class ModuleConfigTest extends TestCase
 
     public function testConfigShowsTheCallbackUrlFromTheSystemUrl(): void
     {
-        $this->assertStringContainsString(
-            'https://billing.example.test/modules/gateways/callback/coolpay.php',
-            coolpay_config()['callbackSecret']['Description']
-        );
+        foreach (['sandboxCallbackSecret', 'liveCallbackSecret'] as $field) {
+            $this->assertStringContainsString(
+                'https://billing.example.test/modules/gateways/callback/coolpay.php',
+                coolpay_config()[$field]['Description']
+            );
+        }
     }
 
     public function testCallbackUrlHintIsEscaped(): void
     {
         Setting::setValue('SystemURL', 'https://billing.example.test/"><script>alert(1)</script>/');
 
-        $description = coolpay_config()['callbackSecret']['Description'];
+        $description = coolpay_config()['sandboxCallbackSecret']['Description'];
 
         $this->assertStringNotContainsString('<script>', $description);
         $this->assertStringContainsString('&quot;&gt;&lt;script&gt;', $description);

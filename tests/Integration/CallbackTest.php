@@ -112,6 +112,9 @@ final class CallbackTest extends TestCase
         $this->assertSame('Unpaid', self::invoiceStatus($id));
         $this->assertSame(0, Capsule::table('tblaccounts')->count());
         $this->assertSame(['Nominal tidak cocok'], self::logResults());
+        $activity = (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description');
+        $this->assertStringContainsString('CoolPay: Invoice #' . $id . ' menerima pembayaran TEST-0007', $activity);
+        $this->assertStringContainsString('Rp 250.000', $activity);
     }
 
     public function testAnInvoiceWithoutAnySessionOfThisModuleIsNotPaid(): void
@@ -220,18 +223,99 @@ final class CallbackTest extends TestCase
         $this->assertSame('Unpaid', self::invoiceStatus($id));
     }
 
-    public function testASandboxPaymentNeverPaysWhenTheModuleUsesALiveKey(): void
+    public function testASandboxPaymentIsIgnoredWithoutRefusalInLiveMode(): void
     {
-        $this->setGateway(['secretKey' => self::LIVE_KEY]);
+        $this->useLiveMode();
         $id = $this->invoice();
         $this->storeSession($id, 300000, 'sandbox');
         $this->storeSession($id, 300000, 'live');
 
         $response = $this->sendCallback(self::callbackBody($id, ['sandbox' => true]));
 
+        // 200, not 401: both modes share one callback queue, and a refusal would hold later live callbacks.
+        $this->assertSame(200, $response['status']);
+        $this->assertSame('other_mode', $response['json']['result'] ?? null);
+        $this->assertSame('Unpaid', self::invoiceStatus($id));
+        $this->assertSame(0, Capsule::table('tblaccounts')->count());
+        $this->assertSame(['Mode lain, diabaikan'], self::logResults());
+        $this->assertStringContainsString('mode => sandbox', self::lastLogData());
+        $this->assertStringContainsString('diabaikan karena modul memakai mode live', (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description'));
+    }
+
+    public function testALivePaymentIsIgnoredInTestMode(): void
+    {
+        $this->setGateway(['liveSecretKey' => self::LIVE_KEY, 'liveCallbackSecret' => self::LIVE_CALLBACK_SECRET]);
+        $id = $this->invoice();
+        $this->storeSession($id, 300000, 'live');
+        $body = self::callbackBody($id, ['sandbox' => false, 'reference' => 'TRX-0001']);
+
+        $response = $this->sendCallback($body, Webhook::computeSignature($body, self::LIVE_CALLBACK_SECRET));
+
+        $this->assertSame(200, $response['status']);
+        $this->assertSame('other_mode', $response['json']['result'] ?? null);
+        $this->assertSame('Unpaid', self::invoiceStatus($id));
+        $this->assertSame(['Mode lain, diabaikan'], self::logResults());
+    }
+
+    public function testInLiveModeALivePaymentPaysTheInvoice(): void
+    {
+        $this->useLiveMode();
+        $id = $this->invoice();
+        $this->storeSession($id, 300000, 'live');
+        $body = self::callbackBody($id, ['sandbox' => false, 'reference' => 'TRX-0001']);
+
+        $response = $this->sendCallback($body, Webhook::computeSignature($body, self::LIVE_CALLBACK_SECRET));
+
+        $this->assertSame('paid', $response['json']['result'] ?? null);
+        $this->assertSame('Paid', self::invoiceStatus($id));
+        $this->assertStringContainsString('mode => live', self::lastLogData());
+    }
+
+    public function testACallbackOfAModeWithoutItsSecretIsRefused(): void
+    {
+        $id = $this->invoice();
+        $body = self::callbackBody($id, ['sandbox' => false]);
+
+        $response = $this->sendCallback($body, Webhook::computeSignature($body, self::LIVE_CALLBACK_SECRET));
+
+        $this->assertSame(401, $response['status']);
+        $this->assertSame(['Tanda tangan tidak valid'], self::logResults());
+    }
+
+    /**
+     * @return array<string, array{mixed}>
+     */
+    public static function disagreeingFlags(): array
+    {
+        return ['live flag' => [false], 'missing flag' => [null], 'flag as text' => ['true']];
+    }
+
+    #[DataProvider('disagreeingFlags')]
+    public function testASandboxFlagThatDisagreesWithTheSigningSecretIsIgnored($flag): void
+    {
+        $id = $this->invoice();
+        $this->storeSession($id, 300000, 'sandbox');
+        $this->storeSession($id, 300000, 'live');
+
+        $response = $this->sendCallback(self::callbackBody($id, ['sandbox' => $flag]));
+
+        $this->assertSame(200, $response['status']);
         $this->assertSame('mode_mismatch', $response['json']['result'] ?? null);
         $this->assertSame('Unpaid', self::invoiceStatus($id));
         $this->assertSame(['Mode tidak cocok'], self::logResults());
+    }
+
+    public function testWithoutTheSecretKeyAPaidCallbackOfTheActiveModeIsStillRecorded(): void
+    {
+        // The mode comes from Test Mode, so a missing or malformed key never makes a verified payment get lost.
+        $this->setGateway(['sandboxSecretKey' => '']);
+        $id = $this->invoice();
+        $this->storeSession($id, 300000, 'sandbox');
+
+        $response = $this->sendCallback(self::callbackBody($id));
+
+        $this->assertSame('paid', $response['json']['result'] ?? null);
+        $this->assertSame('Paid', self::invoiceStatus($id));
     }
 
     public function testACancelledInvoiceIsNotPaidAutomatically(): void
@@ -293,17 +377,36 @@ final class CallbackTest extends TestCase
         $this->assertSame('Module Not Activated', $response['body']);
     }
 
-    public function testWithoutACallbackSecretEveryCallbackIsRefused(): void
+    /**
+     * @return array<string, array{array<string, string>}>
+     */
+    public static function unusableCallbackSecrets(): array
     {
-        $this->setGateway(['callbackSecret' => '']);
+        return [
+            'empty' => [['sandboxCallbackSecret' => '']],
+            'live secret in the sandbox field' => [['sandboxCallbackSecret' => self::LIVE_CALLBACK_SECRET]],
+            'no mode prefix' => [['sandboxCallbackSecret' => 'whsec_plain_secret']],
+        ];
+    }
+
+    /**
+     * @param array<string, string> $settings
+     */
+    #[DataProvider('unusableCallbackSecrets')]
+    public function testWithoutAUsableCallbackSecretCallbacksAreRetriedLater(array $settings): void
+    {
+        $this->setGateway($settings);
         $id = $this->invoice();
         $this->storeSession($id, 300000);
 
         $response = $this->sendCallback(self::callbackBody($id));
 
+        // 500 so CoolPay delivers it again once the admin fixes the settings, instead of losing a payment.
         $this->assertSame(500, $response['status']);
+        $this->assertSame(['error' => 'not_configured'], $response['json']);
         $this->assertSame('Unpaid', self::invoiceStatus($id));
         $this->assertSame(['Rahasia callback belum diisi'], self::logResults());
+        $this->assertStringContainsString('CoolPay: Callback ditolak karena callback secret', (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description'));
     }
 
     public function testTwoDifferentPaymentsAtTheSameMomentPayTheInvoiceOnce(): void
@@ -331,6 +434,7 @@ final class CallbackTest extends TestCase
 
     public function testNoSecretEverReachesTheGatewayLog(): void
     {
+        $this->setGateway(['liveSecretKey' => self::LIVE_KEY, 'liveCallbackSecret' => self::LIVE_CALLBACK_SECRET]);
         $id = $this->invoice();
         $this->storeSession($id, 300000);
         $this->sendCallback(self::callbackBody($id));
@@ -341,6 +445,8 @@ final class CallbackTest extends TestCase
 
         $this->assertStringNotContainsString(self::SECRET_KEY, $all);
         $this->assertStringNotContainsString(self::CALLBACK_SECRET, $all);
+        $this->assertStringNotContainsString(self::LIVE_KEY, $all);
+        $this->assertStringNotContainsString(self::LIVE_CALLBACK_SECRET, $all);
         $this->assertStringContainsString('cp_test_sk_****6789', $all);
     }
 }

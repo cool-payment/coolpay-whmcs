@@ -3,11 +3,16 @@
 namespace CoolPay\Whmcs;
 
 use CoolPay\Client;
+use CoolPay\Webhook;
 
 /**
  * The gateway settings from getGatewayVariables() or the _link parameters, with the defaults and limits of this
  * module. Endpoints come from the COOLPAY_API_BASE and COOLPAY_JS_BASE constants (for testing against a CoolPay
- * development stack, defined in WHMCS configuration.php), otherwise production.
+ * development stack, defined in WHMCS configuration.php; https, or http on localhost), otherwise production.
+ *
+ * The module keeps a sandbox pair and a live pair of keys (secret key + callback secret) and a "Test Mode" switch
+ * that picks the active pair. Both callback secrets verify callbacks, because sandbox and live share one callback
+ * URL and one ordered delivery queue: a callback of the inactive mode is answered 200 and ignored, never refused.
  */
 final class Settings
 {
@@ -23,6 +28,18 @@ final class Settings
 
     public const DEFAULT_PREFIX = 'INV-';
 
+    /** Config field names of the key pairs, and the prefixes each must have. */
+    private const PAIRS = [
+        Client::MODE_SANDBOX => [
+            'secretKey' => ['sandboxSecretKey', 'cp_test_sk_'],
+            'callbackSecret' => ['sandboxCallbackSecret', 'cp_test_whsec_'],
+        ],
+        Client::MODE_LIVE => [
+            'secretKey' => ['liveSecretKey', 'cp_live_sk_'],
+            'callbackSecret' => ['liveCallbackSecret', 'cp_live_whsec_'],
+        ],
+    ];
+
     /** @var array<string, mixed> */
     private $params;
 
@@ -34,28 +51,108 @@ final class Settings
         $this->params = $params;
     }
 
+    /** The mode picked with "Test Mode": sandbox when ticked, live otherwise. */
+    public function activeMode(): string
+    {
+        $value = $this->params['testMode'] ?? '';
+
+        return $value === 'on' || $value === '1' || $value === 1 || $value === true || $value === 'yes'
+            ? Client::MODE_SANDBOX
+            : Client::MODE_LIVE;
+    }
+
+    /** The secret key of the active mode, or '' when it is missing or not a key of that mode. */
     public function secretKey(): string
     {
-        return $this->text('secretKey');
+        return $this->secretKeyFor($this->activeMode());
     }
 
+    /** The callback secret of the active mode, or '' when it is missing or not a secret of that mode. */
     public function callbackSecret(): string
     {
-        return $this->text('callbackSecret');
+        return $this->callbackSecretFor($this->activeMode());
     }
 
-    /** "sandbox" or "live" from the secret key prefix, or null when the key is missing or not a CoolPay key. */
+    /** The secret key of a mode, or '' when the field is empty or holds no key of that mode. */
+    public function secretKeyFor(string $mode): string
+    {
+        return $this->pairValue($mode, 'secretKey');
+    }
+
+    /** The callback secret of a mode, or '' when the field is empty or holds no secret of that mode. */
+    public function callbackSecretFor(string $mode): string
+    {
+        $secret = $this->pairValue($mode, 'callbackSecret');
+
+        return $secret !== '' && Webhook::secretMode($secret) === $mode ? $secret : '';
+    }
+
+    /**
+     * The active mode when its secret key is filled in correctly, otherwise null (checkout sessions cannot be
+     * created).
+     */
     public function mode(): ?string
     {
-        $key = $this->secretKey();
-        if (strpos($key, 'cp_test_sk_') === 0) {
-            return Client::MODE_SANDBOX;
-        }
-        if (strpos($key, 'cp_live_sk_') === 0) {
-            return Client::MODE_LIVE;
+        return $this->secretKey() !== '' ? $this->activeMode() : null;
+    }
+
+    /**
+     * Every usable callback secret, the active mode's first. Callbacks are verified against all of them.
+     *
+     * @return list<string>
+     */
+    public function callbackSecrets(): array
+    {
+        $active = $this->activeMode();
+        $secrets = [];
+        foreach ([$active, $active === Client::MODE_SANDBOX ? Client::MODE_LIVE : Client::MODE_SANDBOX] as $mode) {
+            $secret = $this->callbackSecretFor($mode);
+            if ($secret !== '') {
+                $secrets[] = $secret;
+            }
         }
 
-        return null;
+        return $secrets;
+    }
+
+    /**
+     * Every secret value in the settings as entered (also misplaced ones), to mask them in logs.
+     *
+     * @return list<string>
+     */
+    public function allSecrets(): array
+    {
+        $values = [];
+        foreach (self::PAIRS as $fields) {
+            foreach ($fields as $field) {
+                $value = $this->text($field[0]);
+                if ($value !== '') {
+                    $values[] = $value;
+                }
+            }
+        }
+
+        return $values;
+    }
+
+    /**
+     * Names of key fields that are filled in but hold no value of their mode (for example a live key in the
+     * sandbox field), for the admin.
+     *
+     * @return list<string>
+     */
+    public function misplacedFields(): array
+    {
+        $fields = [];
+        foreach (self::PAIRS as $mode => $pair) {
+            foreach ($pair as $kind => $field) {
+                if ($this->text($field[0]) !== '' && $this->pairValue($mode, $kind) === '') {
+                    $fields[] = $field[0];
+                }
+            }
+        }
+
+        return $fields;
     }
 
     /**
@@ -140,16 +237,39 @@ final class Settings
         return self::constant('COOLPAY_JS_BASE', self::DEFAULT_JS_BASE);
     }
 
+    /**
+     * A URL constant from configuration.php: https, or plain http only for localhost, 127.0.0.1 and ::1 (the
+     * secret key travels with every API request). Anything else falls back to the production default.
+     */
     private static function constant(string $name, string $default): string
     {
-        if (defined($name)) {
-            $value = constant($name);
-            if (is_string($value) && preg_match('#^https?://[^\s"\'<>]+$#', $value) === 1) {
-                return rtrim($value, '/');
-            }
+        $value = defined($name) ? self::baseUrl(constant($name)) : null;
+
+        return $value ?? $default;
+    }
+
+    /** The URL without a trailing slash when it is https, or http on a loopback host; otherwise null. */
+    public static function baseUrl($value): ?string
+    {
+        if (!is_string($value) || preg_match('#^(https?)://([^/\s"\'<>:@]+|\[[0-9a-fA-F:]+\])(:\d{1,5})?(/[^\s"\'<>]*)?$#i', $value, $match) !== 1) {
+            return null;
+        }
+        if (strtolower($match[1]) !== 'https' && !Client::isLoopbackHost(strtolower($match[2]))) {
+            return null;
         }
 
-        return $default;
+        return rtrim($value, '/');
+    }
+
+    private function pairValue(string $mode, string $kind): string
+    {
+        if (!isset(self::PAIRS[$mode][$kind])) {
+            return '';
+        }
+        [$field, $prefix] = self::PAIRS[$mode][$kind];
+        $value = $this->text($field);
+
+        return strpos($value, $prefix) === 0 && strlen($value) > strlen($prefix) ? $value : '';
     }
 
     private function text(string $key): string

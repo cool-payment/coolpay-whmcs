@@ -18,6 +18,7 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
     protected const SECRET_KEY = 'cp_test_sk_FAKEFAKEFAKEFAKE0123456789';
     protected const LIVE_KEY = 'cp_live_sk_FAKEFAKEFAKEFAKE0123456789';
     protected const CALLBACK_SECRET = 'cp_test_whsec_fake_callback_secret_for_tests';
+    protected const LIVE_CALLBACK_SECRET = 'cp_live_whsec_fake_live_callback_secret_for_tests';
 
     protected FakeTransport $transport;
 
@@ -44,8 +45,11 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
     protected function gatewaySettings(): array
     {
         return [
-            'secretKey' => self::SECRET_KEY,
-            'callbackSecret' => self::CALLBACK_SECRET,
+            'testMode' => 'on',
+            'sandboxSecretKey' => self::SECRET_KEY,
+            'sandboxCallbackSecret' => self::CALLBACK_SECRET,
+            'liveSecretKey' => '',
+            'liveCallbackSecret' => '',
             'allowedMethods' => '',
             'sessionLifetime' => '86400',
             'merchantRefPrefix' => 'INV-',
@@ -138,6 +142,12 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
      *
      * @return array{status: int, body: string, json: array<string, mixed>|null}
      */
+    /** Live mode with both pairs filled in. */
+    protected function useLiveMode(): void
+    {
+        $this->setGateway(['testMode' => '', 'liveSecretKey' => self::LIVE_KEY, 'liveCallbackSecret' => self::LIVE_CALLBACK_SECRET]);
+    }
+
     protected function sendCallback(string $body, ?string $signature = null): array
     {
         $headers = ['Content-Type' => 'application/json', 'User-Agent' => 'CoolPay-Callback/1.0', 'X-CoolPay-Event' => 'payment'];

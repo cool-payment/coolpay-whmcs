@@ -69,11 +69,71 @@ final class SettingsTest extends TestCase
         $this->assertSame('INV-', (new Settings(['merchantRefPrefix' => str_repeat('A', 21)]))->prefix());
     }
 
-    public function testModeComesFromTheKey(): void
+    public function testEndpointsMustUseHttpsExceptOnLoopback(): void
     {
-        $this->assertSame('sandbox', (new Settings(['secretKey' => 'cp_test_sk_x']))->mode());
-        $this->assertSame('live', (new Settings(['secretKey' => ' cp_live_sk_x ']))->mode());
-        $this->assertNull((new Settings(['secretKey' => 'cp_test_whsec_x']))->mode());
+        $this->assertSame('https://api.example.test', Settings::baseUrl('https://api.example.test/'));
+        $this->assertSame('https://api.example.test:8443/v', Settings::baseUrl('https://api.example.test:8443/v'));
+        $this->assertSame('http://127.0.0.1:3043', Settings::baseUrl('http://127.0.0.1:3043'));
+        $this->assertSame('http://localhost:3043', Settings::baseUrl('http://localhost:3043/'));
+        $this->assertSame('http://[::1]:3043', Settings::baseUrl('http://[::1]:3043'));
+        foreach (['http://api.example.test', 'http://localhost.example.test', 'http://user@localhost', 'ftp://localhost', 'javascript:alert(1)', 'https://a b', '', null, 42] as $bad) {
+            $this->assertNull(Settings::baseUrl($bad), var_export($bad, true));
+        }
+    }
+
+    /** @return array<string, string> */
+    private static function pairs(): array
+    {
+        return [
+            'sandboxSecretKey' => 'cp_test_sk_sandboxkey',
+            'sandboxCallbackSecret' => 'cp_test_whsec_sandboxsecret',
+            'liveSecretKey' => ' cp_live_sk_livekey ',
+            'liveCallbackSecret' => 'cp_live_whsec_livesecret',
+        ];
+    }
+
+    public function testTestModePicksThePair(): void
+    {
+        $sandbox = new Settings(['testMode' => 'on'] + self::pairs());
+        $live = new Settings(['testMode' => ''] + self::pairs());
+
+        $this->assertSame('sandbox', $sandbox->activeMode());
+        $this->assertSame('sandbox', $sandbox->mode());
+        $this->assertSame('cp_test_sk_sandboxkey', $sandbox->secretKey());
+        $this->assertSame('cp_test_whsec_sandboxsecret', $sandbox->callbackSecret());
+        $this->assertSame(['cp_test_whsec_sandboxsecret', 'cp_live_whsec_livesecret'], $sandbox->callbackSecrets());
+
+        $this->assertSame('live', $live->activeMode());
+        $this->assertSame('live', $live->mode());
+        $this->assertSame('cp_live_sk_livekey', $live->secretKey());
+        $this->assertSame(['cp_live_whsec_livesecret', 'cp_test_whsec_sandboxsecret'], $live->callbackSecrets());
+        $this->assertSame('live', (new Settings([]))->activeMode());
+    }
+
+    public function testAKeyInTheWrongFieldCountsAsMissing(): void
+    {
+        $settings = new Settings([
+            'testMode' => 'on',
+            'sandboxSecretKey' => 'cp_live_sk_livekey',
+            'sandboxCallbackSecret' => 'cp_live_whsec_livesecret',
+            'liveSecretKey' => '',
+            'liveCallbackSecret' => 'cp_test_whsec_x',
+        ]);
+
+        $this->assertSame('', $settings->secretKey());
+        $this->assertNull($settings->mode());
+        $this->assertSame([], $settings->callbackSecrets());
+        $this->assertSame(['sandboxSecretKey', 'sandboxCallbackSecret', 'liveCallbackSecret'], $settings->misplacedFields());
+        $this->assertSame(['cp_live_sk_livekey', 'cp_live_whsec_livesecret', 'cp_test_whsec_x'], $settings->allSecrets());
+    }
+
+    public function testOnlyOnePairCanBeFilledIn(): void
+    {
+        $settings = new Settings(['testMode' => 'on', 'sandboxSecretKey' => 'cp_test_sk_k', 'sandboxCallbackSecret' => 'cp_test_whsec_s']);
+
+        $this->assertSame('sandbox', $settings->mode());
+        $this->assertSame(['cp_test_whsec_s'], $settings->callbackSecrets());
+        $this->assertNull((new Settings(['testMode' => '', 'sandboxSecretKey' => 'cp_test_sk_k']))->mode());
     }
 
     public function testDebugFlag(): void

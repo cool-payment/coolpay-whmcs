@@ -49,8 +49,11 @@ if (isset($options['reset'])) {
     \WHMCS\Config\Setting::setValue('SystemURL', rtrim($options['system-url'], '/') . '/');
 }
 Harness::configureGateway([
-    'secretKey' => $coolpay['COOLPAY_SECRET_KEY'],
-    'callbackSecret' => $coolpay['COOLPAY_CALLBACK_SECRET'],
+    'testMode' => 'on',
+    'sandboxSecretKey' => $coolpay['COOLPAY_SECRET_KEY'],
+    'sandboxCallbackSecret' => $coolpay['COOLPAY_CALLBACK_SECRET'],
+    'liveSecretKey' => $coolpay['COOLPAY_LIVE_SECRET_KEY'] ?? '',
+    'liveCallbackSecret' => $coolpay['COOLPAY_LIVE_CALLBACK_SECRET'] ?? '',
     'allowedMethods' => '',
     'sessionLifetime' => '86400',
     'merchantRefPrefix' => 'INV-',

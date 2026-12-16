@@ -10,14 +10,20 @@ use WHMCS\Database\Capsule;
 /**
  * Handles one CoolPay callback for WHMCS (modules/gateways/callback/coolpay.php).
  *
- * The signature is verified on the raw body first. A paid callback is applied with addInvoicePayment() only when
- * the merchant_ref names an existing unpaid invoice of this module, the amount equals a checkout session this
- * module created for that invoice in the same mode, and the CoolPay reference is not recorded yet. Failed and
- * expired callbacks are logged only. Every outcome is written to the Gateway Log; no secret is ever logged.
+ * The signature is verified on the raw body first, against the callback secrets of both modes: sandbox and live
+ * share one callback URL and one ordered delivery queue, so a callback of the mode not picked with "Test Mode" is
+ * verified, logged and answered 200 (refusing it would hold every later callback for about an hour). So is a
+ * callback whose `sandbox` flag disagrees with the secret that signed it.
  *
- * Answers: 200 for every handled callback (also the ones that change nothing, so CoolPay stops retrying), 401 for
- * a bad signature, 400 for a malformed body, 405 for anything but POST, and 500 or 503 when the payment could not
- * be recorded yet (CoolPay retries; the reference check keeps the retry from paying twice).
+ * A paid callback is applied with addInvoicePayment() only when the merchant_ref names an existing unpaid invoice
+ * of this module, the amount equals a checkout session this module created for that invoice in the same mode, and
+ * the CoolPay reference is not recorded yet. Failed and expired callbacks are logged only. Every outcome is written
+ * to the Gateway Log; no secret is ever logged.
+ *
+ * Answers: 200 for every handled callback (also the ones that change nothing, so CoolPay stops retrying), 401 when
+ * no callback secret verifies, 400 for a malformed body, 405 for anything but POST, and 500 or 503 for faults
+ * CoolPay should retry: no callback secret configured, or a payment that could not be recorded yet (the reference
+ * check keeps the retry from paying twice).
  */
 final class CallbackHandler
 {
@@ -48,15 +54,18 @@ final class CallbackHandler
             return new CallbackResult(405, ['error' => 'method_not_allowed']);
         }
 
-        $secret = $this->settings->callbackSecret();
-        if ($secret === '') {
-            $this->log(['catatan' => 'Isi rahasia callback di Setup > Payments > Payment Gateways > CoolPay.'], 'Rahasia callback belum diisi');
+        $secrets = $this->settings->callbackSecrets();
+        if ($secrets === []) {
+            $note = 'Isi callback secret sandbox dan live di Configuration > System Settings > Payment Gateways > CoolPay. '
+                . 'Callback dijawab 500 supaya CoolPay mengirim ulang setelah pengaturan diperbaiki.';
+            $this->log(['catatan' => $note], 'Rahasia callback belum diisi');
+            self::activity('Callback ditolak karena callback secret belum diisi atau salah format. ' . $note);
 
             return new CallbackResult(500, ['error' => 'not_configured']);
         }
 
         try {
-            $payload = Webhook::constructEvent($rawBody, $signature, $secret);
+            $payload = Webhook::constructEvent($rawBody, $signature, $secrets);
         } catch (SignatureVerificationException $e) {
             $this->log(self::rawData($rawBody, $signature, $e->getMessage()), 'Tanda tangan tidak valid');
 
@@ -68,6 +77,26 @@ final class CallbackHandler
         }
 
         $data = self::payloadData($payload);
+        // The secrets are checked for their prefix in Settings, so the mode of the verifying one is always known.
+        $mode = (string) Webhook::verify($rawBody, $signature, $secrets);
+        $data['mode'] = $mode;
+        $active = $this->settings->activeMode();
+        if ($mode !== $active) {
+            $note = 'Callback mode ' . $mode . ', modul memakai mode ' . $active . ' (Test Mode). Diabaikan, invoice tidak diubah.';
+            $this->log($data + ['catatan' => $note], 'Mode lain, diabaikan');
+            if ($payload['event'] === Webhook::EVENT_PAYMENT_SUCCEEDED) {
+                self::activity('Pembayaran ' . $mode . ' ' . (string) $payload['reference'] . ' (' . (string) ($payload['merchant_ref'] ?? '') . ') diabaikan karena modul memakai mode ' . $active . '. Periksa dan catat manual bila perlu.');
+            }
+
+            return self::ok('other_mode');
+        }
+        if (Webhook::eventMode($payload) !== $mode) {
+            $note = 'Field sandbox callback tidak sesuai dengan callback secret ' . $mode . ' yang menandatanganinya. Diabaikan.';
+            $this->log($data + ['catatan' => $note], 'Mode tidak cocok');
+
+            return self::ok('mode_mismatch');
+        }
+
         $merchantRef = is_string($payload['merchant_ref'] ?? null) ? $payload['merchant_ref'] : '';
         $invoiceId = $this->settings->invoiceIdFromRef($merchantRef);
         if ($invoiceId === null) {
@@ -93,7 +122,7 @@ final class CallbackHandler
                     return self::ok('ignored');
                 }
 
-                return $this->paid($invoiceId, $payload, $data);
+                return $this->paid($invoiceId, $payload, $data, $mode);
             case Webhook::EVENT_PAYMENT_FAILED:
                 // The invoice stays as it is: unpaid invoices can still be paid, paid invoices are never touched.
                 $this->log($data, 'Pembayaran gagal');
@@ -114,7 +143,7 @@ final class CallbackHandler
      * @param array<string, mixed>  $payload
      * @param array<string, string> $data
      */
-    private function paid(int $invoiceId, array $payload, array $data): CallbackResult
+    private function paid(int $invoiceId, array $payload, array $data, string $mode): CallbackResult
     {
         $reference = (string) $payload['reference'];
         $amount = $payload['amount'] ?? null;
@@ -123,14 +152,6 @@ final class CallbackHandler
             $this->log($data, 'Data callback rusak');
 
             return new CallbackResult(400, ['error' => 'malformed']);
-        }
-
-        $mode = $this->settings->mode();
-        $payloadMode = ($payload['sandbox'] ?? null) === true ? 'sandbox' : (($payload['sandbox'] ?? null) === false ? 'live' : null);
-        if ($mode === null || $payloadMode !== $mode) {
-            $this->log($data + ['catatan' => 'Callback mode ' . ($payloadMode ?? '?') . ', kunci modul mode ' . ($mode ?? '?') . '. Pembayaran tidak dicatat.'], 'Mode tidak cocok');
-
-            return self::ok('mode_mismatch');
         }
 
         $lock = 'coolpay_whmcs_invoice_' . $invoiceId;
@@ -172,7 +193,10 @@ final class CallbackHandler
                 return self::ok('currency_mismatch');
             }
             if (!$this->store->has($invoiceId, $amount, $mode)) {
-                $this->log($data + ['catatan' => 'Tidak ada sesi CoolPay modul ini untuk invoice ini dengan nominal Rp ' . number_format($amount, 0, ',', '.') . '.'], 'Nominal tidak cocok');
+                $note = 'Tidak ada sesi CoolPay modul ini untuk invoice ini dengan nominal Rp ' . number_format($amount, 0, ',', '.')
+                    . ' (mode ' . $mode . '). Pembayaran tidak dicatat; periksa dan catat manual bila perlu.';
+                $this->log($data + ['catatan' => $note], 'Nominal tidak cocok');
+                self::activity('Invoice #' . $invoiceId . ' menerima pembayaran ' . $reference . '. ' . $note);
 
                 return self::ok('amount_mismatch');
             }

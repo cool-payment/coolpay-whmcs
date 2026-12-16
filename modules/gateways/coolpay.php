@@ -53,19 +53,38 @@ function coolpay_config()
             'Type' => 'System',
             'Value' => 'CoolPay',
         ],
-        'secretKey' => [
-            'FriendlyName' => 'Secret key',
-            'Type' => 'password',
-            'Size' => '60',
-            'Default' => '',
-            'Description' => 'Kunci rahasia API dari Dashboard CoolPay, menu Integrasi: cp_test_sk_... untuk sandbox, cp_live_sk_... untuk live.',
+        'testMode' => [
+            'FriendlyName' => 'Test Mode',
+            'Type' => 'yesno',
+            'Description' => 'Centang untuk memakai pasangan kunci sandbox (pembayaran uji). Kosongkan untuk live. Callback kedua mode tetap diterima; callback mode yang tidak dipakai dicatat di Gateway Log dan diabaikan.',
         ],
-        'callbackSecret' => [
-            'FriendlyName' => 'Callback secret',
+        'sandboxSecretKey' => [
+            'FriendlyName' => 'Secret key sandbox',
             'Type' => 'password',
             'Size' => '60',
             'Default' => '',
-            'Description' => $e('Rahasia callback (cp_test_whsec_... atau cp_live_whsec_...). Isi URL callback di Dashboard CoolPay dengan: ' . $callbackUrl),
+            'Description' => 'cp_test_sk_... dari Dashboard CoolPay, menu Integrasi, mode Sandbox.',
+        ],
+        'sandboxCallbackSecret' => [
+            'FriendlyName' => 'Callback secret sandbox',
+            'Type' => 'password',
+            'Size' => '60',
+            'Default' => '',
+            'Description' => $e('cp_test_whsec_... Isi juga bila Anda memakai live, supaya callback uji tidak ditolak. URL callback untuk Dashboard CoolPay: ' . $callbackUrl),
+        ],
+        'liveSecretKey' => [
+            'FriendlyName' => 'Secret key live',
+            'Type' => 'password',
+            'Size' => '60',
+            'Default' => '',
+            'Description' => 'cp_live_sk_... dari Dashboard CoolPay, menu Integrasi, mode Live.',
+        ],
+        'liveCallbackSecret' => [
+            'FriendlyName' => 'Callback secret live',
+            'Type' => 'password',
+            'Size' => '60',
+            'Default' => '',
+            'Description' => $e('cp_live_whsec_... Sandbox dan live memakai URL callback yang sama: ' . $callbackUrl),
         ],
         'allowedMethods' => [
             'FriendlyName' => 'Metode yang diizinkan',

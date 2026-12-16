@@ -162,6 +162,16 @@ test('refuses forged callbacks and keeps the invoice unpaid', async ({ page, req
   const unsigned = await request.post(CALLBACK, { data: body, headers: { 'content-type': 'application/json' } });
   expect(unsigned.status()).toBe(401);
 
+  // Signed with the real sandbox secret but flagged live: verified, logged, answered 200 so the shared callback
+  // queue is not held, and the invoice is not touched.
+  if (env.COOLPAY_CALLBACK_SECRET) {
+    const liveFlag = body.replace('"sandbox":true', '"sandbox":false');
+    const signed = `sha256=${createHmac('sha256', env.COOLPAY_CALLBACK_SECRET).update(liveFlag).digest('hex')}`;
+    const mismatch = await request.post(CALLBACK, { data: liveFlag, headers: { 'content-type': 'application/json', 'x-coolpay-signature': signed } });
+    expect(mismatch.status()).toBe(200);
+    expect(await mismatch.json()).toEqual({ received: true, result: 'mode_mismatch' });
+  }
+
   const after = await state(request, invoiceId);
   expect(after.invoice.status).toBe('Unpaid');
   expect(after.accounts).toHaveLength(0);
@@ -169,6 +179,7 @@ test('refuses forged callbacks and keeps the invoice unpaid', async ({ page, req
   // The admin view of the Gateway Log and the transactions, with secrets masked.
   await page.goto('/harness/gatewaylog.php');
   await expect(page.locator('#gatewaylog')).toContainText('Tanda tangan tidak valid');
+  if (env.COOLPAY_CALLBACK_SECRET) await expect(page.locator('#gatewaylog')).toContainText('Mode tidak cocok');
   await expect(page.locator('#gatewaylog')).toContainText('Berhasil');
   const html = await page.content();
   expect(html).not.toContain(env.COOLPAY_SECRET_KEY!);
