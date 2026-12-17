@@ -88,6 +88,22 @@ final class LinkTest extends TestCase
         $this->assertSame(2, Capsule::table(SessionStore::TABLE)->where('invoice_id', $id)->count());
     }
 
+    public function testEverySessionIsItsOwnRowSoConcurrentSavesNeverDropOne(): void
+    {
+        // Two invoice pages opened at the same time may store two sessions (or the same replayed one): the store
+        // inserts one row per session id and never rewrites a list, so no stored session can be lost.
+        $id = $this->invoice();
+        $store = new SessionStore();
+        SessionStore::ensureTable();
+        $now = time();
+        $store->save($id, 300000, 'sandbox', 1, self::sessionResponse('cs_a', 'tok_a'), $now);
+        $store->save($id, 300000, 'sandbox', 1, self::sessionResponse('cs_b', 'tok_b'), $now);
+        $store->save($id, 300000, 'sandbox', 1, self::sessionResponse('cs_a', 'tok_a'), $now);
+
+        $this->assertSame(['cs_a', 'cs_b'], Capsule::table(SessionStore::TABLE)->where('invoice_id', $id)->orderBy('session_id')->pluck('session_id')->all());
+        $this->assertTrue($store->has($id, 300000, 'sandbox'));
+    }
+
     public function testAPaidSessionCloseToItsEndIsNotReplaced(): void
     {
         // The customer paid on the old session and the callback has not arrived yet: no second session to pay again.
