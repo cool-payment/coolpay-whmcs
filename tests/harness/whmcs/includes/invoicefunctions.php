@@ -1,8 +1,8 @@
 <?php
 
 /**
- * TEST HARNESS, NOT WHMCS: addInvoicePayment() from WHMCS's includes/invoicefunctions.php, following the
- * documented behaviour.
+ * TEST HARNESS, NOT WHMCS: addInvoicePayment() and processPaidInvoice() from WHMCS's includes/invoicefunctions.php,
+ * following the documented behaviour.
  */
 
 use WHMCS\Database\Capsule;
@@ -18,6 +18,19 @@ function addInvoicePayment($invoiceId, $transactionId, $paymentAmount, $paymentF
     // Test hook (not WHMCS): simulates an admin deleting the invoice while a callback is being applied.
     if ((string) \WHMCS\Config\Setting::getValue('HarnessDeleteInvoiceBeforePayment') === (string) (int) $invoiceId) {
         Capsule::table('tblinvoices')->where('id', (int) $invoiceId)->delete();
+    }
+    // Test hook (not WHMCS), fires once: "false" (WHMCS reports failure), "throw-before" (a database fault before the
+    // payment row), or "throw-after" (the payment row is saved, then a hook of another module throws before the
+    // invoice is marked paid).
+    $failure = (string) \WHMCS\Config\Setting::getValue('HarnessAddPaymentFailure');
+    if ($failure !== '') {
+        \WHMCS\Config\Setting::setValue('HarnessAddPaymentFailure', '');
+    }
+    if ($failure === 'false') {
+        return false;
+    }
+    if ($failure === 'throw-before') {
+        throw new \RuntimeException('SQLSTATE[HY000]: General error: 2006 MySQL server has gone away');
     }
     $invoice = Capsule::table('tblinvoices')->where('id', (int) $invoiceId)->first();
     if ($invoice === null) {
@@ -42,16 +55,32 @@ function addInvoicePayment($invoiceId, $transactionId, $paymentAmount, $paymentF
         'refundid' => 0,
     ]);
     logActivity('Added Invoice Payment - Invoice ID: ' . (int) $invoice->id, (int) $invoice->userid);
+    if ($failure === 'throw-after') {
+        throw new \RuntimeException('InvoicePaid hook of another module failed');
+    }
 
     if ($paid + $amount >= (float) $invoice->total - (float) $invoice->credit - 0.005
         && in_array($invoice->status, ['Unpaid', 'Payment Pending'], true)) {
-        Capsule::table('tblinvoices')->where('id', $invoice->id)->update([
-            'status' => 'Paid',
-            'datepaid' => date('Y-m-d H:i:s'),
-            'updated_at' => date('Y-m-d H:i:s'),
-        ]);
-        logActivity('Invoice Marked Paid - Invoice ID: ' . (int) $invoice->id, (int) $invoice->userid);
+        processPaidInvoice((int) $invoice->id);
     }
 
     return true;
+}
+
+/**
+ * Marks an invoice Paid (with datepaid) and runs what WHMCS runs for a paid invoice (here: an Activity Log line).
+ *
+ * @param int|string $invoiceId
+ * @param bool|string $noEmail
+ * @param string $date
+ * @return void
+ */
+function processPaidInvoice($invoiceId, $noEmail = '', $date = '')
+{
+    Capsule::table('tblinvoices')->where('id', (int) $invoiceId)->update([
+        'status' => 'Paid',
+        'datepaid' => $date !== '' ? $date : date('Y-m-d H:i:s'),
+        'updated_at' => date('Y-m-d H:i:s'),
+    ]);
+    logActivity('Invoice Marked Paid - Invoice ID: ' . (int) $invoiceId);
 }

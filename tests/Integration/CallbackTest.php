@@ -159,6 +159,63 @@ final class CallbackTest extends TestCase
         $this->assertStringContainsString('tidak dicatat karena invoice sudah tidak ada', (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description'));
     }
 
+    /**
+     * @return array<string, array{string, int}>
+     */
+    public static function failedRecordings(): array
+    {
+        return [
+            'addInvoicePayment reports failure' => ['false', 0],
+            'database fault before the payment row' => ['throw-before', 0],
+            'another module fails after the payment row' => ['throw-after', 1],
+        ];
+    }
+
+    /**
+     * Nothing marks a reference handled except a recorded payment: when WHMCS's own step fails, the callback answers
+     * 500, and the retry records the payment or finishes marking the invoice paid, never "Callback ganda".
+     */
+    #[DataProvider('failedRecordings')]
+    public function testAFailedRecordingAnswers500AndTheRetryFinishesThePayment(string $failure, int $rowsAfterFailure): void
+    {
+        $id = $this->invoice();
+        $this->storeSession($id, 300000);
+        \WHMCS\Config\Setting::setValue('HarnessAddPaymentFailure', $failure);
+
+        $first = $this->sendCallback(self::callbackBody($id));
+
+        $this->assertSame([500, ['error' => 'not_recorded']], [$first['status'], $first['json']]);
+        $this->assertSame('Unpaid', self::invoiceStatus($id));
+        $this->assertSame($rowsAfterFailure, Capsule::table('tblaccounts')->where('invoiceid', $id)->count());
+
+        $retry = $this->sendCallback(self::callbackBody($id));
+
+        $this->assertSame([200, 'paid'], [$retry['status'], $retry['json']['result'] ?? null]);
+        $this->assertSame('Paid', self::invoiceStatus($id));
+        $this->assertSame(1, Capsule::table('tblaccounts')->where('invoiceid', $id)->count());
+        $this->assertSame(
+            ['Gagal mencatat pembayaran', $rowsAfterFailure === 1 ? 'Berhasil (dilanjutkan)' : 'Berhasil'],
+            self::logResults()
+        );
+
+        $again = $this->sendCallback(self::callbackBody($id));
+        $this->assertSame('duplicate', $again['json']['result'] ?? null);
+    }
+
+    public function testAPaymentRowOfAnotherInvoiceIsNeverResumed(): void
+    {
+        // The reference is recorded on another invoice: a duplicate, this invoice is not touched.
+        $other = $this->invoice();
+        $id = $this->invoice();
+        $this->storeSession($id, 300000);
+        Capsule::table('tblaccounts')->insert(['userid' => 1, 'gateway' => 'coolpay', 'date' => date('Y-m-d H:i:s'), 'description' => 'Invoice Payment', 'amountin' => 300000, 'fees' => 0, 'transid' => 'TEST-0007', 'invoiceid' => $other]);
+
+        $response = $this->sendCallback(self::callbackBody($id));
+
+        $this->assertSame('duplicate', $response['json']['result'] ?? null);
+        $this->assertSame('Unpaid', self::invoiceStatus($id));
+    }
+
     public function testAnAmountWithoutAMatchingSessionIsNotPaid(): void
     {
         $id = $this->invoice();

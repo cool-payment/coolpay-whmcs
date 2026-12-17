@@ -190,7 +190,16 @@ final class CallbackHandler
         }
 
         try {
-            if (Capsule::table('tblaccounts')->where('transid', $reference)->exists()) {
+            $recorded = Capsule::table('tblaccounts')->where('transid', $reference)->first();
+            if ($recorded instanceof \stdClass) {
+                if ($this->unfinished($recorded, $invoiceId)) {
+                    // The payment row is saved but WHMCS never marked the invoice paid (for example another module's
+                    // hook failed inside addInvoicePayment): finish the job instead of calling this a duplicate.
+                    processPaidInvoice($invoiceId);
+                    $this->log($data + ['catatan' => 'Pembayaran ini sudah tercatat tetapi invoice belum ditandai lunas; sekarang ditandai lunas.'], 'Berhasil (dilanjutkan)');
+
+                    return self::ok('paid');
+                }
                 $this->log($data, 'Callback ganda');
 
                 return self::ok('duplicate');
@@ -349,6 +358,25 @@ final class CallbackHandler
     private static function ok(string $result): CallbackResult
     {
         return new CallbackResult(200, ['received' => true, 'result' => $result]);
+    }
+
+    /**
+     * Whether the payment row of this reference belongs to this invoice, the invoice still awaits payment, and the
+     * recorded payments already cover it: addInvoicePayment saved the row but did not get to mark the invoice paid.
+     */
+    private function unfinished(\stdClass $recorded, int $invoiceId): bool
+    {
+        if ((int) $recorded->invoiceid !== $invoiceId || (string) $recorded->gateway !== $this->module || !function_exists('processPaidInvoice')) {
+            return false;
+        }
+        $invoice = Capsule::table('tblinvoices')->where('id', $invoiceId)->first();
+        if (!$invoice instanceof \stdClass || !in_array((string) $invoice->status, self::PAYABLE_STATUSES, true)) {
+            return false;
+        }
+        $paid = (float) Capsule::table('tblaccounts')->where('invoiceid', $invoiceId)->sum('amountin')
+            - (float) Capsule::table('tblaccounts')->where('invoiceid', $invoiceId)->sum('amountout');
+
+        return $paid >= (float) $invoice->total - (float) $invoice->credit - 0.005;
     }
 
     /**
