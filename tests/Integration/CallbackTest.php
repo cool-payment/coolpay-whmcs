@@ -69,7 +69,7 @@ final class CallbackTest extends TestCase
         $this->assertSame(['Berhasil', 'Pembayaran ganda'], self::logResults());
         $this->assertStringContainsString('reference => TEST-0002', self::lastLogData());
         $this->assertStringContainsString('kembalikan dana', self::lastLogData());
-        $this->assertStringContainsString('pembayaran ganda TEST-0002', (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description'));
+        $this->assertStringContainsString('TEST-0002 sebesar Rp 300.000 untuk invoice #' . $id . ' adalah pembayaran ganda', (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description'));
     }
 
     public function testALateFailedOrExpiredCallbackNeverTouchesAPaidInvoice(): void
@@ -172,8 +172,7 @@ final class CallbackTest extends TestCase
         $this->assertSame(0, Capsule::table('tblaccounts')->count());
         $this->assertSame(['Nominal tidak cocok'], self::logResults());
         $activity = (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description');
-        $this->assertStringContainsString('CoolPay: Invoice #' . $id . ' menerima pembayaran TEST-0007', $activity);
-        $this->assertStringContainsString('Rp 250.000', $activity);
+        $this->assertStringContainsString('CoolPay: Pembayaran sandbox TEST-0007 sebesar Rp 250.000 untuk invoice #' . $id . ' tidak dicatat', $activity);
     }
 
     public function testAnInvoiceWithoutAnySessionOfThisModuleIsNotPaid(): void
@@ -315,11 +314,102 @@ final class CallbackTest extends TestCase
         $this->assertSame('other_mode', $response['json']['result'] ?? null);
         $this->assertSame('Unpaid', self::invoiceStatus($id));
         $this->assertSame(['Mode lain, diabaikan'], self::logResults());
-        // Real money ignored in Test Mode reaches staff, with its reference.
+        // Real money ignored in Test Mode reaches staff, with its reference and amount.
         $this->assertStringContainsString(
-            'CoolPay: Pembayaran live TRX-0001 (INV-' . $id . ') diabaikan karena Test Mode aktif',
+            'CoolPay: Pembayaran live TRX-0001 sebesar Rp 300.000 untuk invoice #' . $id . ' diabaikan karena Test Mode aktif',
             (string) Capsule::table('tblactivitylog')->orderBy('id', 'desc')->value('description')
         );
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function unappliedLivePayments(): array
+    {
+        return ['Test Mode on' => ['test_mode'], 'no stored session' => ['no_session'], 'amount differs' => ['other_amount']];
+    }
+
+    #[DataProvider('unappliedLivePayments')]
+    public function testAnUnappliedLivePaymentReachesStaffOncePerReference(string $case): void
+    {
+        if ($case === 'test_mode') {
+            $this->setGateway(['liveSecretKey' => self::LIVE_KEY, 'liveCallbackSecret' => self::LIVE_CALLBACK_SECRET]);
+        } else {
+            $this->useLiveMode();
+        }
+        $id = $this->invoice();
+        if ($case !== 'no_session') {
+            $this->storeSession($id, 300000, 'live');
+        }
+        $amount = $case === 'other_amount' ? 250000 : 300000;
+        $body = self::callbackBody($id, ['sandbox' => false, 'reference' => 'TRX-0009', 'amount' => $amount, 'total_paid' => $amount]);
+
+        // CoolPay may deliver the same callback again (a resend from the dashboard): still one line for staff.
+        $first = $this->sendCallback($body, Webhook::computeSignature($body, self::LIVE_CALLBACK_SECRET));
+        $second = $this->sendCallback($body, Webhook::computeSignature($body, self::LIVE_CALLBACK_SECRET));
+
+        $expected = $case === 'test_mode' ? 'other_mode' : 'amount_mismatch';
+        $this->assertSame([200, $expected], [$first['status'], $first['json']['result'] ?? null]);
+        $this->assertSame([200, $expected], [$second['status'], $second['json']['result'] ?? null]);
+        $this->assertSame('Unpaid', self::invoiceStatus($id));
+        $this->assertSame(0, Capsule::table('tblaccounts')->count());
+        $lines = Capsule::table('tblactivitylog')->where('description', 'like', '%TRX-0009%')->pluck('description')->all();
+        $this->assertCount(1, $lines);
+        $this->assertStringContainsString(
+            'CoolPay: Pembayaran live TRX-0009 sebesar Rp ' . number_format($amount, 0, ',', '.') . ' untuk invoice #' . $id,
+            (string) $lines[0]
+        );
+        $this->assertCount(2, self::logResults());
+    }
+
+    public function testALivePaymentInTestModeForAnotherPrefixIsOnlyLogged(): void
+    {
+        $this->setGateway(['liveSecretKey' => self::LIVE_KEY, 'liveCallbackSecret' => self::LIVE_CALLBACK_SECRET]);
+        $id = $this->invoice();
+        $body = self::callbackBody($id, ['sandbox' => false, 'reference' => 'TRX-0010', 'merchant_ref' => 'SHOP-' . $id]);
+
+        $response = $this->sendCallback($body, Webhook::computeSignature($body, self::LIVE_CALLBACK_SECRET));
+
+        $this->assertSame('other_mode', $response['json']['result'] ?? null);
+        $this->assertSame(0, Capsule::table('tblactivitylog')->where('description', 'like', '%TRX-0010%')->count());
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>, string, string}>
+     */
+    public static function paymentsOfOtherSources(): array
+    {
+        return [
+            'payment link' => [['payment_link_id' => 'pl_01HZX', 'payment_link_code' => 'LINK1234'], 'link pembayaran CoolPay LINK1234', 'sandbox'],
+            'open payment code' => [['payment_type' => 'open', 'parent_reference' => 'OPN-0001'], 'kode bayar terbuka CoolPay OPN-0001', 'sandbox'],
+            'live payment link in Test Mode' => [['payment_link_id' => 'pl_01HZY', 'payment_link_code' => 'LINK5678'], 'link pembayaran CoolPay LINK5678', 'live'],
+        ];
+    }
+
+    /**
+     * Payment links and open payment codes of the same account share the callback URL. Even with a merchant_ref
+     * and amount that match an invoice and its stored session, they are never applied.
+     *
+     * @param array<string, mixed> $fields
+     */
+    #[DataProvider('paymentsOfOtherSources')]
+    public function testAPaymentOfAnotherSourceOfTheAccountIsNeverApplied(array $fields, string $note, string $mode): void
+    {
+        $this->setGateway(['liveSecretKey' => self::LIVE_KEY, 'liveCallbackSecret' => self::LIVE_CALLBACK_SECRET]);
+        $id = $this->invoice();
+        $this->storeSession($id, 300000, $mode);
+        $body = self::callbackBody($id, $fields + ['sandbox' => $mode === 'sandbox', 'reference' => 'TRX-0011']);
+        $secret = $mode === 'live' ? self::LIVE_CALLBACK_SECRET : self::CALLBACK_SECRET;
+
+        $response = $this->sendCallback($body, Webhook::computeSignature($body, $secret));
+
+        $this->assertSame([200, 'not_checkout'], [$response['status'], $response['json']['result'] ?? null]);
+        $this->assertSame('Unpaid', self::invoiceStatus($id));
+        $this->assertSame(0, Capsule::table('tblaccounts')->count());
+        $this->assertSame(['Bukan pembayaran invoice'], self::logResults());
+        $this->assertStringContainsString($note, self::lastLogData());
+        $this->assertStringContainsString('Bukan sesi checkout modul ini', self::lastLogData());
+        $this->assertSame(0, Capsule::table('tblactivitylog')->where('description', 'like', '%TRX-0011%')->count());
     }
 
     public function testInLiveModeALivePaymentPaysTheInvoice(): void

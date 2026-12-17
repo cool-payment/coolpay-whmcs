@@ -222,12 +222,13 @@ final class Harness
     }
 
     /**
-     * Empties every harness table (and drops the module table), then adds IDR (default) and USD, the demo client,
+     * Empties every harness table (and drops the module tables), then adds IDR (default) and USD, the demo client,
      * and the system settings.
      */
     public static function reset(string $systemUrl, ?int $invoiceIdStart = null): void
     {
         Capsule::schema()->dropIfExists('mod_coolpay_sessions');
+        Capsule::schema()->dropIfExists('mod_coolpay_notices');
         foreach (['tblconfiguration', 'tblcurrencies', 'tblclients', 'tblinvoices', 'tblinvoiceitems', 'tblaccounts', 'tblgatewaylog', 'tblpaymentgateways', 'tblmodulelog', 'tblactivitylog'] as $table) {
             Capsule::table($table)->truncate();
         }

@@ -212,7 +212,7 @@ final class Settings
      */
     public static function validPrefix(string $value): bool
     {
-        return preg_match('/^[A-Za-z0-9._-]{0,19}[A-Za-z._-]$/', $value) === 1;
+        return preg_match('/^[A-Za-z0-9._-]{0,19}[A-Za-z._-]\z/', $value) === 1;
     }
 
     public function debug(): bool
@@ -243,7 +243,8 @@ final class Settings
             return null;
         }
         $digits = substr($merchantRef, strlen($prefix));
-        if (preg_match('/^[1-9]\d{0,9}$/', $digits) !== 1 || (int) $digits > 4294967295) {
+        // \z, not $: "$" would also accept a trailing newline.
+        if (preg_match('/^[1-9][0-9]{0,9}\z/', $digits) !== 1 || (int) $digits > 4294967295) {
             return null;
         }
 

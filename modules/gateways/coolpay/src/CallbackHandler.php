@@ -93,13 +93,27 @@ final class CallbackHandler
         // The secrets are checked for their prefix in Settings, so the mode of the verifying one is always known.
         $mode = (string) Webhook::verify($rawBody, $signature, $secrets);
         $data['mode'] = $mode;
+
+        // Payment links and open payment codes of the same CoolPay account share this callback URL. This module only
+        // creates checkout sessions, so those payments never belong to one of its invoices, whatever their merchant_ref.
+        $source = self::otherSource($payload);
+        if ($source !== null) {
+            $this->log($data + ['catatan' => $source . ' Bukan sesi checkout modul ini, jadi invoice tidak diubah.'], 'Bukan pembayaran invoice');
+
+            return self::ok('not_checkout');
+        }
+
         $active = $this->settings->activeMode();
         if ($mode !== $active) {
             $note = 'Callback mode ' . $mode . ', modul memakai mode ' . $active . ' (Test Mode). Diabaikan, invoice tidak diubah.';
             $this->log($data + ['catatan' => $note], 'Mode lain, diabaikan');
-            // Real money ignored in Test Mode must reach staff; a sandbox payment ignored in live mode is only logged.
+            // Real money ignored in Test Mode must reach staff (once per reference) when it names an invoice of this
+            // module; a sandbox payment ignored in live mode is only logged.
             if ($mode === 'live' && $payload['event'] === Webhook::EVENT_PAYMENT_SUCCEEDED) {
-                self::activity('Pembayaran live ' . (string) $payload['reference'] . ' (' . (string) ($payload['merchant_ref'] ?? '') . ') diabaikan karena Test Mode aktif. Periksa dan catat manual bila perlu.');
+                $invoiceId = $this->settings->invoiceIdFromRef(is_string($payload['merchant_ref'] ?? null) ? $payload['merchant_ref'] : '');
+                if ($invoiceId !== null && Capsule::table('tblinvoices')->where('id', $invoiceId)->exists()) {
+                    $this->notice($payload, $invoiceId, 'diabaikan karena Test Mode aktif. Periksa dan catat manual bila perlu.');
+                }
             }
 
             return self::ok('other_mode');
@@ -193,14 +207,14 @@ final class CallbackHandler
             if ($status === 'Paid') {
                 $note = 'Invoice sudah lunas dengan transaksi lain. Pembayaran ini tidak dicatat; kembalikan dana pelanggan dari Dashboard CoolPay bila perlu.';
                 $this->log($data + ['catatan' => $note], 'Pembayaran ganda');
-                self::activity('Invoice #' . $invoiceId . ' menerima pembayaran ganda ' . $reference . '. ' . $note);
+                $this->notice($payload, $invoiceId, 'adalah pembayaran ganda. ' . $note);
 
                 return self::ok('paid_twice');
             }
             if (!in_array($status, self::PAYABLE_STATUSES, true)) {
                 $note = 'Status invoice ' . $status . '. Pembayaran tidak dicatat otomatis; periksa dan catat manual bila perlu.';
                 $this->log($data + ['catatan' => $note], 'Invoice tidak menunggu pembayaran');
-                self::activity('Invoice #' . $invoiceId . ' (status ' . $status . ') menerima pembayaran ' . $reference . '. ' . $note);
+                $this->notice($payload, $invoiceId, 'tidak dicatat. ' . $note);
 
                 return self::ok('not_payable');
             }
@@ -208,7 +222,7 @@ final class CallbackHandler
             if ($currency !== 'IDR') {
                 $note = 'Mata uang invoice ' . ($currency ?? '?') . ', bukan IDR. Pembayaran tidak dicatat otomatis; periksa dan catat manual bila perlu.';
                 $this->log($data + ['catatan' => $note], 'Mata uang tidak cocok');
-                self::activity('Invoice #' . $invoiceId . ' menerima pembayaran ' . $reference . '. ' . $note);
+                $this->notice($payload, $invoiceId, 'tidak dicatat. ' . $note);
 
                 return self::ok('currency_mismatch');
             }
@@ -216,7 +230,7 @@ final class CallbackHandler
                 $note = 'Tidak ada sesi CoolPay modul ini untuk invoice ini dengan nominal Rp ' . number_format($amount, 0, ',', '.')
                     . ' (mode ' . $mode . '). Pembayaran tidak dicatat; periksa dan catat manual bila perlu.';
                 $this->log($data + ['catatan' => $note], 'Nominal tidak cocok');
-                self::activity('Invoice #' . $invoiceId . ' menerima pembayaran ' . $reference . '. ' . $note);
+                $this->notice($payload, $invoiceId, 'tidak dicatat. ' . $note);
 
                 return self::ok('amount_mismatch');
             }
@@ -229,7 +243,7 @@ final class CallbackHandler
                 // Deleted in the meantime: permanent, a retry cannot fix it.
                 if (!Capsule::table('tblinvoices')->where('id', $invoiceId)->exists()) {
                     $this->log($data + ['catatan' => 'Invoice dihapus saat pembayaran dicatat. Periksa dan catat manual bila perlu.'], 'Invoice tidak ditemukan');
-                    self::activity('Pembayaran ' . $reference . ' untuk invoice #' . $invoiceId . ' tidak dicatat karena invoice sudah tidak ada.');
+                    $this->notice($payload, $invoiceId, 'tidak dicatat karena invoice sudah tidak ada. Periksa dan catat manual bila perlu.');
 
                     return self::ok('unknown_invoice');
                 }
@@ -271,7 +285,7 @@ final class CallbackHandler
     private static function payloadData(array $payload): array
     {
         $data = [];
-        $keys = ['event', 'reference', 'merchant_ref', 'merchant_code', 'status', 'method', 'amount', 'fee', 'total_paid', 'paid_at', 'sandbox', 'payment_type', 'parent_reference'];
+        $keys = ['event', 'reference', 'merchant_ref', 'merchant_code', 'status', 'method', 'amount', 'fee', 'total_paid', 'paid_at', 'sandbox', 'payment_type', 'parent_reference', 'payment_link_id', 'payment_link_code'];
         foreach ($keys as $key) {
             if (!array_key_exists($key, $payload)) {
                 continue;
@@ -335,6 +349,48 @@ final class CallbackHandler
     private static function ok(string $result): CallbackResult
     {
         return new CallbackResult(200, ['received' => true, 'result' => $result]);
+    }
+
+    /**
+     * Why a verified callback is not a payment of this module's checkout sessions: a payment link or an open payment
+     * code of the same account. Null for a checkout session (or a direct transaction) payment.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private static function otherSource(array $payload): ?string
+    {
+        if (isset($payload['payment_link_id']) || isset($payload['payment_link_code'])) {
+            $code = $payload['payment_link_code'] ?? $payload['payment_link_id'];
+
+            return 'Pembayaran lewat link pembayaran CoolPay' . (is_scalar($code) ? ' ' . (string) $code : '') . '.';
+        }
+        if (($payload['payment_type'] ?? null) === 'open') {
+            $parent = $payload['parent_reference'] ?? null;
+
+            return 'Pembayaran ke kode bayar terbuka CoolPay' . (is_scalar($parent) ? ' ' . (string) $parent : '') . '.';
+        }
+
+        return null;
+    }
+
+    /**
+     * One Activity Log line per CoolPay reference for a payment that names an invoice of this module but is not
+     * recorded, with the reference, mode and amount, so staff can check it and record it by hand. $what completes
+     * the sentence and says what to do.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function notice(array $payload, int $invoiceId, string $what): void
+    {
+        $reference = (string) $payload['reference'];
+        $amount = $payload['amount'] ?? null;
+        $mode = ($payload['sandbox'] ?? null) === false ? 'live' : 'sandbox';
+        StaffNotice::once(
+            $reference,
+            $invoiceId,
+            'Pembayaran ' . $mode . ' ' . $reference . ' sebesar ' . (is_int($amount) ? 'Rp ' . number_format($amount, 0, ',', '.') : '(nominal tidak terbaca)')
+                . ' untuk invoice #' . $invoiceId . ' ' . $what
+        );
     }
 
     private static function activity(string $message): void

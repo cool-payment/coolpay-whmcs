@@ -69,13 +69,26 @@ final class SettingsTest extends TestCase
         $this->assertSame('INV-', (new Settings(['merchantRefPrefix' => str_repeat('A', 21)]))->prefix());
     }
 
+    public function testTheMerchantRefMapsToAnInvoiceExactly(): void
+    {
+        $settings = new Settings(['merchantRefPrefix' => 'INV-']);
+
+        $this->assertSame(42, $settings->invoiceIdFromRef('INV-42'));
+        $this->assertSame(4294967295, $settings->invoiceIdFromRef('INV-4294967295'));
+        // The prefix is compared case-sensitively and only digits may follow it, with nothing before or after.
+        foreach (['inv-42', 'Inv-42', 'INV-42' . "\n", ' INV-42', 'INV-42 ', 'XINV-42', 'INV-+42', 'INV--42', 'INV-4 2', 'INV-4.2', 'INV-0', 'INV-4294967296', "INV-\u{0664}\u{0662}"] as $ref) {
+            $this->assertNull($settings->invoiceIdFromRef($ref), json_encode($ref));
+        }
+        $this->assertNull((new Settings(['merchantRefPrefix' => 'Host.']))->invoiceIdFromRef('host.42'));
+    }
+
     public function testThePrefixMustNotEndWithADigit(): void
     {
         // With a digit at the end, "INV1" + invoice 23 and "INV" + invoice 123 would be the same merchant_ref.
         foreach (['INV-', 'HOST_', 'A', 'inv.', 'TAGIHAN-2026-X', str_repeat('A', 20)] as $good) {
             $this->assertTrue(Settings::validPrefix($good), $good);
         }
-        foreach (['INV1', 'INV-2026', '7', '', 'INV 1-', str_repeat('A', 21), 'INV/'] as $bad) {
+        foreach (['INV1', 'INV-2026', '7', '', 'INV 1-', str_repeat('A', 21), 'INV/', "INV-\n"] as $bad) {
             $this->assertFalse(Settings::validPrefix($bad), $bad);
         }
         $this->assertSame('INV-', (new Settings(['merchantRefPrefix' => 'INV1']))->prefix());
