@@ -9,6 +9,10 @@
 # in bin/coolpay-php.commit (bin/sync-sdk.sh stops when ../coolpay-php is not at that library code) unless
 # SKIP_SDK_SYNC=1; either way the bundled copy must name the pinned commit.
 #
+# A release is built from a clean checkout only: the build stops when the working tree has changes (also after the
+# SDK sync), names the HEAD commit in the zip comment, and stops when any file in the zip contains the build root,
+# "/home/" or "/tmp/" (no build path or home directory may ship).
+#
 # Environment:
 #   PHP            PHP binary with the zip extension (default: php on PATH, or the plugin lab binary)
 #   COOLPAY_PHP    path to the coolpay-php repository (default: ../coolpay-php)
@@ -33,6 +37,11 @@ PHP="$(pick_php)"
 if [[ "${SKIP_SDK_SYNC:-0}" != "1" ]]; then
   "${ROOT}/bin/sync-sdk.sh" "${COOLPAY_PHP:-${ROOT}/../coolpay-php}"
 fi
+
+# The tree must be clean, after the sync too (a sync that changes the bundled library is a change to commit first).
+DIRTY="$(git -C "${ROOT}" status --porcelain --untracked-files=all)"
+[[ -z "${DIRTY}" ]] || { printf 'The working tree has changes; commit or stash them before a release build:\n%s\n' "${DIRTY}" >&2; exit 1; }
+HEAD_SHA="$(git -C "${ROOT}" rev-parse HEAD)"
 
 PIN="$(tr -d '[:space:]' <"${ROOT}/bin/coolpay-php.commit")"
 grep -q "(${PIN:0:7})\$" "${ROOT}/modules/gateways/coolpay/lib/coolpay-php/VERSION" \
@@ -71,8 +80,9 @@ $list = [];
 foreach ($files as $file) { $list[] = substr($file->getPathname(), strlen($stage) + 1); }
 sort($list);
 foreach ($list as $name) { $zip->addFile($stage . "/" . $name, $name); $zip->setMtimeName($name, (int) $argv[3]); }
+$zip->setArchiveComment($argv[4]);
 $zip->close();
-' "${STAGE}" "${ZIP}" "${MTIME}"
+' "${STAGE}" "${ZIP}" "${MTIME}" "coolpay-whmcs ${VERSION} built from commit ${HEAD_SHA}"
 
 # The zip must hold the three entry points and the bundled library, and nothing from development.
 listing="$(unzip -Z1 "${ZIP}")"
@@ -86,5 +96,22 @@ if grep -Eq '(^|/)(tests|e2e|vendor|node_modules|\.git)(/|$)|\.env$' <<<"${listi
   exit 1
 fi
 
+# No file in the zip may name the build root, a home directory, or /tmp (read back from the finished zip).
+"${PHP}" -r '
+$zip = new ZipArchive();
+if ($zip->open($argv[1]) !== true) { fwrite(STDERR, "Cannot read zip\n"); exit(1); }
+$bad = 0;
+for ($i = 0; $i < $zip->numFiles; $i++) {
+    $name = $zip->getNameIndex($i);
+    $data = $name . "\n" . $zip->getFromIndex($i);
+    foreach ([$argv[2], "/home/", "/tmp/"] as $needle) {
+        if (strpos($data, $needle) !== false) { fwrite(STDERR, "Build path in zip: " . $name . " contains " . ($needle === $argv[2] ? "the build root" : $needle) . "\n"); $bad++; }
+    }
+}
+$comment = (string) $zip->getArchiveComment();
+if (strpos($comment, $argv[2]) !== false || strpos($comment, "/home/") !== false || strpos($comment, "/tmp/") !== false) { fwrite(STDERR, "Build path in the zip comment\n"); $bad++; }
+exit($bad === 0 ? 0 : 1);
+' "${ZIP}" "${ROOT}" || { rm -f "${ZIP}"; exit 1; }
+
 rm -rf "${STAGE}"
-echo "${ZIP} ($(wc -c <"${ZIP}") bytes, $(wc -l <<<"${listing}") files)"
+echo "${ZIP} ($(wc -c <"${ZIP}") bytes, $(wc -l <<<"${listing}") files, commit ${HEAD_SHA})"

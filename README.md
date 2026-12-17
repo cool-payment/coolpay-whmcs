@@ -143,7 +143,8 @@ Buka **Billing > Gateway Log** dan cari baris CoolPay:
 | Invoice sedang diproses, dicoba lagi nanti | Callback lain untuk invoice yang sama sedang dicatat (ditunggu paling lama 3 detik). CoolPay mencoba lagi. |
 | Invoice tidak menunggu pembayaran | Invoice berstatus Cancelled, Draft, Refunded, atau Collections. Catat manual bila perlu. |
 | Pembayaran ganda | Invoice sudah lunas oleh transaksi lain. Kembalikan dana pelanggan. |
-| Gagal mencatat pembayaran | Kesalahan saat mencatat di WHMCS; detailnya di baris log. CoolPay mencoba lagi. |
+| Gagal mencatat pembayaran | Kesalahan saat mencatat di WHMCS; detailnya di baris log. Callback dijawab 500 dan CoolPay mencoba lagi; percobaan ulang tidak dianggap callback ganda selama invoice belum lunas. |
+| Berhasil (dilanjutkan) | Pembayaran ini sudah tercatat pada percobaan sebelumnya, tetapi WHMCS belum sempat menandai invoice lunas (misalnya hook modul lain gagal). Percobaan ulang menandai invoice lunas. |
 | Callback ganda | Callback yang sama sudah tercatat. Tidak perlu tindakan. |
 
 Riwayat callback dan tombol kirim ulang ada di Dashboard CoolPay, menu **Callback**. CoolPay mengulang callback yang gagal secara otomatis. Setelah penyebabnya diperbaiki, kirim ulang dari dashboard; callback yang sama tidak akan mencatat pembayaran dua kali.
@@ -172,6 +173,8 @@ bin/build-zip.sh                # dist/coolpay-whmcs-<versi>.zip
 
 Library yang disertakan dikunci ke satu commit coolpay-php di `bin/coolpay-php.commit`. `bin/sync-sdk.sh` (juga dijalankan oleh `bin/build-zip.sh`) mengambil berkas dari commit itu, bukan dari working tree, dan berhenti bila `../coolpay-php` tidak punya commit itu atau HEAD-nya mengubah `src/`, `init.php`, atau `LICENSE`. Untuk pindah ke library yang lebih baru: tulis commit lengkapnya di `bin/coolpay-php.commit`, jalankan sync, uji, lalu commit.
 
+`bin/build-zip.sh` hanya membangun dari checkout yang bersih: berhenti bila working tree berisi perubahan, menulis commit HEAD di komentar zip, dan berhenti bila ada berkas di zip yang memuat path build, `/home/`, atau `/tmp/`.
+
 ### Harness uji (bukan WHMCS)
 
 WHMCS butuh lisensi, jadi tes memakai harness di `tests/harness/whmcs/` yang meniru bagian WHMCS yang dipakai modul, dengan tanda tangan dan perilaku sesuai dokumentasi developer WHMCS:
@@ -188,9 +191,9 @@ Tes butuh MySQL atau MariaDB dengan database khusus tes, karena setiap tes mengo
 Playwright di `e2e/` membayar invoice di harness lewat jendela CoolPay dan simulator pembayaran di dashboard sandbox, lalu memeriksa invoice lunas, ID transaksi, biaya, dan penolakan callback palsu:
 
 ```bash
-WHMCS_DB_ENV=/path/db.env php tests/harness/setup.php --docroot=/tmp/whmcs \
+WHMCS_DB_ENV=/path/db.env php tests/harness/setup.php --docroot=build/whmcs \
   --system-url=http://localhost:8086 --coolpay-env=/path/merchant.env --reset
-php -S localhost:8086 -t /tmp/whmcs /tmp/whmcs/router.php
+php -S localhost:8086 -t build/whmcs build/whmcs/router.php
 cd e2e && npm ci
 COOLPAY_ENV_FILE=/path/merchant.env HARNESS_URL=http://localhost:8086 npx playwright test
 ```
