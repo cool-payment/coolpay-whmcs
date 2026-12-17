@@ -290,6 +290,20 @@ final class Harness
     }
 
     /**
+     * Applies client credit to an invoice as WHMCS's applyCredit() does: credit grows and updateInvoiceTotal() stores
+     * total = subtotal + tax + tax2 - credit, so the total is net of credit.
+     */
+    public static function applyCredit(int $invoiceId, float $amount): void
+    {
+        $invoice = Capsule::table('tblinvoices')->where('id', $invoiceId)->first();
+        $credit = (float) $invoice->credit + $amount;
+        Capsule::table('tblinvoices')->where('id', $invoiceId)->update([
+            'credit' => $credit,
+            'total' => (float) $invoice->subtotal + (float) $invoice->tax + (float) $invoice->tax2 - $credit,
+        ]);
+    }
+
+    /**
      * Creates an unpaid invoice for the demo client.
      *
      * @param list<array{0: string, 1: string}> $lines description and amount

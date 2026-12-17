@@ -363,6 +363,8 @@ final class CallbackHandler
     /**
      * Whether the payment row of this reference belongs to this invoice, the invoice still awaits payment, and the
      * recorded payments already cover it: addInvoicePayment saved the row but did not get to mark the invoice paid.
+     * Like WHMCS's own check: tblinvoices.total is already net of applied credit (updateInvoiceTotal), so the
+     * payments must cover total itself; credit is not subtracted again.
      */
     private function unfinished(\stdClass $recorded, int $invoiceId): bool
     {
@@ -376,7 +378,7 @@ final class CallbackHandler
         $paid = (float) Capsule::table('tblaccounts')->where('invoiceid', $invoiceId)->sum('amountin')
             - (float) Capsule::table('tblaccounts')->where('invoiceid', $invoiceId)->sum('amountout');
 
-        return $paid >= (float) $invoice->total - (float) $invoice->credit - 0.005;
+        return $paid >= (float) $invoice->total - 0.005;
     }
 
     /**

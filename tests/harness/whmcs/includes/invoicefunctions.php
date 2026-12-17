@@ -36,8 +36,10 @@ function addInvoicePayment($invoiceId, $transactionId, $paymentAmount, $paymentF
     if ($invoice === null) {
         return false;
     }
-    $paid = (float) Capsule::table('tblaccounts')->where('invoiceid', $invoice->id)->sum('amountin');
-    $balance = max(0, (float) $invoice->total - (float) $invoice->credit - $paid);
+    // As WHMCS: tblinvoices.total is already net of applied credit (updateInvoiceTotal), so balance = total - paid.
+    $paid = (float) Capsule::table('tblaccounts')->where('invoiceid', $invoice->id)->sum('amountin')
+        - (float) Capsule::table('tblaccounts')->where('invoiceid', $invoice->id)->sum('amountout');
+    $balance = max(0, (float) $invoice->total - $paid);
     $amount = ($paymentAmount === '' || (float) $paymentAmount == 0) ? $balance : (float) $paymentAmount;
 
     Capsule::table('tblaccounts')->insert([
@@ -59,7 +61,7 @@ function addInvoicePayment($invoiceId, $transactionId, $paymentAmount, $paymentF
         throw new \RuntimeException('InvoicePaid hook of another module failed');
     }
 
-    if ($paid + $amount >= (float) $invoice->total - (float) $invoice->credit - 0.005
+    if ($paid + $amount >= (float) $invoice->total - 0.005
         && in_array($invoice->status, ['Unpaid', 'Payment Pending'], true)) {
         processPaidInvoice((int) $invoice->id);
     }

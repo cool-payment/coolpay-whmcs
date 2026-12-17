@@ -26,9 +26,10 @@ $items = Capsule::table('tblinvoiceitems')->where('invoiceid', $id)->orderBy('id
 $transactions = Capsule::table('tblaccounts')->where('invoiceid', $id)->orderBy('id')->get();
 $paid = 0.0;
 foreach ($transactions as $tx) {
-    $paid += (float) $tx->amountin;
+    $paid += (float) $tx->amountin - (float) $tx->amountout;
 }
-$balance = max(0, (float) $invoice->total - (float) $invoice->credit - $paid);
+// As WHMCS: tblinvoices.total is already net of applied credit, so balance = total - paid.
+$balance = max(0, (float) $invoice->total - $paid);
 $number = (string) $invoice->invoicenum !== '' ? (string) $invoice->invoicenum : (string) $invoice->id;
 $statusLabel = ['Unpaid' => 'Belum Dibayar', 'Paid' => 'Lunas', 'Cancelled' => 'Dibatalkan', 'Payment Pending' => 'Menunggu Pembayaran'];
 $statusClass = $invoice->status === 'Paid' ? 'paid' : ($invoice->status === 'Unpaid' ? 'unpaid' : 'other');

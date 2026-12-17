@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace CoolPay\Whmcs\Tests\Unit;
 
 use CoolPay\Whmcs\SessionStore;
+use CoolPay\Whmcs\Tests\Support\Harness;
 use CoolPay\Whmcs\Tests\TestCase;
 use WHMCS\Config\Setting;
 use WHMCS\Database\Capsule;
@@ -143,6 +144,21 @@ final class LinkTest extends TestCase
 
         $this->expectException(\PDOException::class);
         (new SessionStore())->save($id, 300000, 'sandbox', 1, self::sessionResponse('cs_x', 'tok_x'), time());
+    }
+
+    public function testACreditedInvoiceIsChargedItsTotalNetOfCredit(): void
+    {
+        // WHMCS hands the gateway the balance: total (already net of credit) minus payments. The lines no longer add
+        // up to it, so one fallback line is sent.
+        $id = $this->invoice(); // subtotal 300000
+        Harness::applyCredit($id, 100000);
+        $this->transport->push(201, self::sessionResponse('cs_cr', 'tok_cr', 200000));
+
+        $this->link($id);
+
+        $body = $this->transport->body();
+        $this->assertSame(200000, $body['amount']);
+        $this->assertSame([['name' => 'Tagihan #' . $id, 'qty' => 1, 'price' => 200000]], $body['items']);
     }
 
     public function testAPaidSessionCloseToItsEndIsNotReplaced(): void

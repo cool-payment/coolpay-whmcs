@@ -202,6 +202,37 @@ final class CallbackTest extends TestCase
         $this->assertSame('duplicate', $again['json']['result'] ?? null);
     }
 
+    /**
+     * @return array<string, array{int, string, string}>
+     */
+    public static function creditedInvoicePayments(): array
+    {
+        return [
+            'payment below the total net of credit' => [150000, 'duplicate', 'Unpaid'],
+            'payment covering the total net of credit' => [200000, 'paid', 'Paid'],
+        ];
+    }
+
+    /**
+     * WHMCS stores tblinvoices.total net of applied credit. A replayed callback whose payment row exists resumes only
+     * when the payments cover that total; subtracting the credit again would mark a partly paid invoice paid.
+     */
+    #[DataProvider('creditedInvoicePayments')]
+    public function testACreditedInvoiceIsResumedOnlyWhenThePaymentsCoverItsTotal(int $recorded, string $result, string $status): void
+    {
+        $id = $this->invoice(); // subtotal 300000
+        Harness::applyCredit($id, 100000); // total 200000, credit 100000
+        $this->storeSession($id, $recorded);
+        Capsule::table('tblaccounts')->insert(['userid' => 1, 'gateway' => 'coolpay', 'date' => date('Y-m-d H:i:s'), 'description' => 'Invoice Payment', 'amountin' => $recorded, 'fees' => 4000, 'transid' => 'TEST-0007', 'invoiceid' => $id]);
+
+        $replay = $this->sendCallback(self::callbackBody($id, ['amount' => $recorded, 'total_paid' => $recorded]));
+
+        $this->assertSame([200, $result], [$replay['status'], $replay['json']['result'] ?? null]);
+        $this->assertSame($status, self::invoiceStatus($id));
+        $this->assertSame(1, Capsule::table('tblaccounts')->where('invoiceid', $id)->count());
+        $this->assertSame([$result === 'paid' ? 'Berhasil (dilanjutkan)' : 'Callback ganda'], self::logResults());
+    }
+
     public function testAPaymentRowOfAnotherInvoiceIsNeverResumed(): void
     {
         // The reference is recorded on another invoice: a duplicate, this invoice is not touched.

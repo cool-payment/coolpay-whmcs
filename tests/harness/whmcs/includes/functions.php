@@ -32,7 +32,9 @@ function localAPI($command, $postData = [], $adminUser = '')
             'taxed' => (int) $item->taxed,
         ];
     }
-    $paid = (float) Capsule::table('tblaccounts')->where('invoiceid', $id)->sum('amountin');
+    // As WHMCS: tblinvoices.total is already net of applied credit (updateInvoiceTotal), so balance = total - paid.
+    $paid = (float) Capsule::table('tblaccounts')->where('invoiceid', $id)->sum('amountin')
+        - (float) Capsule::table('tblaccounts')->where('invoiceid', $id)->sum('amountout');
     $transactions = [];
     foreach (Capsule::table('tblaccounts')->where('invoiceid', $id)->orderBy('id')->get() as $tx) {
         $transactions[] = (array) $tx;
@@ -51,7 +53,7 @@ function localAPI($command, $postData = [], $adminUser = '')
         'tax' => number_format((float) $invoice->tax, 2, '.', ''),
         'tax2' => number_format((float) $invoice->tax2, 2, '.', ''),
         'total' => number_format((float) $invoice->total, 2, '.', ''),
-        'balance' => number_format(max(0, (float) $invoice->total - (float) $invoice->credit - $paid), 2, '.', ''),
+        'balance' => number_format(max(0, (float) $invoice->total - $paid), 2, '.', ''),
         'status' => (string) $invoice->status,
         'paymentmethod' => (string) $invoice->paymentmethod,
         'notes' => (string) $invoice->notes,

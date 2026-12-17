@@ -32,8 +32,10 @@ function getGatewayVariables($gateway, $invoiceid = '')
     $client = Capsule::table('tblclients')->where('id', $invoice->userid)->first();
     $currency = Capsule::table('tblcurrencies')->where('id', $client !== null ? $client->currency : 0)->first()
         ?: Capsule::table('tblcurrencies')->where('default', 1)->first();
-    $paid = (float) Capsule::table('tblaccounts')->where('invoiceid', $invoice->id)->sum('amountin');
-    $balance = max(0, (float) $invoice->total - (float) $invoice->credit - $paid);
+    // As WHMCS: tblinvoices.total is already net of applied credit (updateInvoiceTotal), so balance = total - paid.
+    $paid = (float) Capsule::table('tblaccounts')->where('invoiceid', $invoice->id)->sum('amountin')
+        - (float) Capsule::table('tblaccounts')->where('invoiceid', $invoice->id)->sum('amountout');
+    $balance = max(0, (float) $invoice->total - $paid);
     $systemUrl = rtrim((string) \WHMCS\Config\Setting::getValue('SystemURL'), '/') . '/';
     $companyName = (string) \WHMCS\Config\Setting::getValue('CompanyName');
     $number = (string) $invoice->invoicenum !== '' ? (string) $invoice->invoicenum : (string) $invoice->id;
