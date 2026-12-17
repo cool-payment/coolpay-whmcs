@@ -173,7 +173,7 @@ bin/build-zip.sh                # dist/coolpay-whmcs-<versi>.zip
 
 Library yang disertakan dikunci ke satu commit coolpay-php di `bin/coolpay-php.commit`. `bin/sync-sdk.sh` (juga dijalankan oleh `bin/build-zip.sh`) mengambil berkas dari commit itu, bukan dari working tree, dan berhenti bila `../coolpay-php` tidak punya commit itu atau HEAD-nya mengubah `src/`, `init.php`, atau `LICENSE`. Untuk pindah ke library yang lebih baru: tulis commit lengkapnya di `bin/coolpay-php.commit`, jalankan sync, uji, lalu commit.
 
-`bin/build-zip.sh` hanya membangun dari checkout yang bersih: berhenti bila working tree berisi perubahan, menulis commit HEAD di komentar zip, dan berhenti bila ada berkas di zip yang memuat path build, `/home/`, atau `/tmp/`.
+`bin/build-zip.sh` hanya membangun dari checkout yang bersih: berhenti bila working tree berisi perubahan, menulis commit HEAD di komentar zip, dan berhenti bila ada berkas di zip yang memuat path build, direktori `/home` atau `/tmp`.
 
 ### Harness uji (bukan WHMCS)
 

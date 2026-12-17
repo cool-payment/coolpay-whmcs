@@ -17,6 +17,6 @@ Semua perubahan penting pada modul ini dicatat di sini. Format mengikuti [Keep a
 - Teks untuk pelanggan dalam Bahasa Indonesia dan Inggris (mengikuti bahasa klien).
 - Alamat API dan jendela pembayaran dari konstanta `COOLPAY_API_BASE`/`COOLPAY_JS_BASE` harus `https://`, kecuali localhost.
 - Library CoolPay untuk PHP 1.0.0 disertakan di `modules/gateways/coolpay/lib/coolpay-php`, tanpa Composer, dikunci ke commit di `bin/coolpay-php.commit`.
-- Harness uji yang meniru fungsi WHMCS, unit dan integration test PHPUnit, uji end-to-end Playwright, dan `bin/build-zip.sh` (hanya dari working tree yang bersih, commit HEAD di komentar zip, gagal bila ada berkas yang memuat path build, `/home/`, atau `/tmp/`; waktu file di zip mengikuti waktu commit HEAD, atau `SOURCE_DATE_EPOCH`).
+- Harness uji yang meniru fungsi WHMCS, unit dan integration test PHPUnit, uji end-to-end Playwright, dan `bin/build-zip.sh` (hanya dari working tree yang bersih, commit HEAD di komentar zip, gagal bila ada berkas yang memuat path build, direktori `/home` atau `/tmp`; waktu file di zip mengikuti waktu commit HEAD, atau `SOURCE_DATE_EPOCH`).
 
 [1.0.0]: https://github.com/coolpay-id/coolpay-whmcs/releases/tag/v1.0.0
