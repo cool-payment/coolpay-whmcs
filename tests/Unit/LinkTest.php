@@ -104,6 +104,47 @@ final class LinkTest extends TestCase
         $this->assertTrue($store->has($id, 300000, 'sandbox'));
     }
 
+    public function testTheSameSessionStoredTwiceIsAlreadyStored(): void
+    {
+        // Two page loads received the same replayed session at the same moment: the second insert hits the unique
+        // session_id. No exception reaches the customer, and the one row stays as it was.
+        $id = $this->invoice();
+        $store = new SessionStore();
+        SessionStore::ensureTable();
+        $store->save($id, 300000, 'sandbox', 1, self::sessionResponse('cs_same', 'tok_same'), time());
+
+        $store->save($id, 300000, 'sandbox', 1, self::sessionResponse('cs_same', 'tok_same'), time());
+
+        $rows = Capsule::table(SessionStore::TABLE)->where('session_id', 'cs_same')->get();
+        $this->assertCount(1, $rows);
+        $this->assertSame('tok_same', (string) $rows[0]->token);
+    }
+
+    public function testAReplayedSessionThatIsAlreadyStoredStillShowsThePayButton(): void
+    {
+        // The stored session has under 20 minutes left, so the page asks for a new one; CoolPay replays the same
+        // session (same id) and the insert finds it already stored.
+        $id = $this->invoice();
+        $this->storeSession($id, 300000, 'sandbox', time() + 600, 1, 'cs_same');
+        $this->transport->push(200, self::sessionResponse('cs_same', 'tok_same', 300000, time() + 600));
+        $this->transport->push(201, self::sessionResponse('cs_same', 'tok_same', 300000, time() + 600));
+
+        $html = $this->link($id);
+
+        $this->assertStringContainsString('data-coolpay-token="tok_same"', $html);
+        $this->assertSame(1, Capsule::table(SessionStore::TABLE)->where('session_id', 'cs_same')->count());
+    }
+
+    public function testOtherDatabaseErrorsWhileStoringStillSurface(): void
+    {
+        $id = $this->invoice();
+        SessionStore::ensureTable();
+        Capsule::schema()->drop(SessionStore::TABLE);
+
+        $this->expectException(\PDOException::class);
+        (new SessionStore())->save($id, 300000, 'sandbox', 1, self::sessionResponse('cs_x', 'tok_x'), time());
+    }
+
     public function testAPaidSessionCloseToItsEndIsNotReplaced(): void
     {
         // The customer paid on the old session and the callback has not arrived yet: no second session to pay again.

@@ -82,16 +82,21 @@ final class SessionStore
     }
 
     /**
+     * Stores a session as its own row. Two invoice pages opened at the same moment can both receive the same
+     * (replayed) session; the second insert then hits the unique session_id. That row already holds this session, so
+     * the duplicate is treated as stored. Every other database error is thrown.
+     *
      * @param array<string, mixed> $session the API answer of POST /v1/checkout/sessions
      */
     public function save(int $invoiceId, int $amount, string $mode, int $attempt, array $session, int $now): void
     {
         $expires = isset($session['expires_at']) && is_string($session['expires_at']) ? strtotime($session['expires_at']) : false;
         $stamp = gmdate('Y-m-d H:i:s', $now);
+        $id = (string) $session['id'];
 
-        Capsule::table(self::TABLE)->updateOrInsert(
-            ['session_id' => (string) $session['id']],
-            [
+        try {
+            Capsule::table(self::TABLE)->insert([
+                'session_id' => $id,
                 'invoice_id' => $invoiceId,
                 'token' => (string) $session['token'],
                 'amount' => $amount,
@@ -100,8 +105,20 @@ final class SessionStore
                 'expires_at' => gmdate('Y-m-d H:i:s', $expires !== false ? $expires : $now + Settings::MIN_LIFETIME),
                 'created_at' => $stamp,
                 'updated_at' => $stamp,
-            ]
-        );
+            ]);
+        } catch (\PDOException $e) {
+            // SQLSTATE 23000 is an integrity violation; only a row that now holds this session id makes it "stored".
+            if (!self::isIntegrityViolation($e) || !Capsule::table(self::TABLE)->where('session_id', $id)->exists()) {
+                throw $e;
+            }
+        }
+    }
+
+    private static function isIntegrityViolation(\PDOException $e): bool
+    {
+        $info = $e->errorInfo;
+
+        return (is_array($info) && ($info[0] ?? null) === '23000') || (string) $e->getCode() === '23000';
     }
 
     /** Whether this module created a session for the invoice with this amount and mode. */
