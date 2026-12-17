@@ -23,7 +23,7 @@ Modul payment gateway CoolPay untuk WHMCS. Pelanggan membayar invoice dengan QRI
 
 Anda juga perlu akun merchant CoolPay. Secret key dan callback secret ada di Dashboard CoolPay, menu **Integrasi**.
 
-**Satu akun CoolPay untuk satu instalasi WHMCS.** Satu akun punya satu URL callback, jadi WHMCS atau toko lain yang memakai akun yang sama tidak akan menerima callback pembayarannya. Pakai akun merchant terpisah untuk setiap instalasi atau toko.
+**Satu akun CoolPay untuk satu instalasi WHMCS.** Satu akun punya satu URL callback, jadi WHMCS atau toko lain yang memakai akun yang sama tidak akan menerima callback pembayarannya. Pakai akun merchant terpisah untuk setiap instalasi atau toko. URL callback itu juga menerima pembayaran lewat link pembayaran dan kode bayar terbuka dari akun yang sama; modul ini tidak pernah mencatatnya ke invoice (Gateway Log: "Bukan pembayaran invoice").
 
 ## Pemasangan
 
@@ -93,7 +93,10 @@ Aturan yang perlu Anda ketahui:
 - **Tagihan gagal atau kedaluwarsa**: status ini berlaku untuk satu tagihan CoolPay, bukan untuk invoice. Pelanggan bisa memilih metode lain di sesi yang sama, dan tagihan sesi lama tetap bisa dibayar sampai sesi itu berakhir. Modul hanya mencatatnya di Gateway Log ("Tagihan gagal" atau "Tagihan kedaluwarsa"); invoice tidak pernah diubah, baik yang belum dibayar maupun yang sudah lunas.
 - **Beberapa sesi untuk satu invoice**: sesi yang tinggal kurang dari 20 menit (atau dengan nominal lain) diganti sesi baru, tetapi pembayaran pada sesi lama tetap dicatat bila nominalnya sama dengan salah satu sesi yang pernah dibuat modul untuk invoice itu. Sebelum mengganti sesi yang belum berakhir, modul membaca statusnya sekali di CoolPay; bila sudah dibayar, pelanggan melihat "Pembayaran Anda sudah diterima dan sedang dicatat" dan tidak diberi sesi baru. Panggilan ke CoolPay dari halaman invoice tidak diulang dan dibatasi 8 detik, supaya halaman tidak tertahan.
 - **Nominal**: hanya nominal yang memang dibuat modul ini untuk invoice itu yang diterima. Jika total invoice berubah (misalnya ada pembayaran sebagian atau item baru), membuka invoice lagi membuat sesi baru dengan sisa tagihan.
-- **Mode**: pembayaran sandbox tidak pernah melunasi invoice saat Test Mode tidak dicentang, dan pembayaran live tidak dicatat otomatis saat Test Mode dicentang. Callback mode lain dicatat "Mode lain, diabaikan" di Gateway Log. Pembayaran **live** yang diabaikan karena Test Mode masih dicentang juga tercatat di Activity Log dengan referensinya, supaya bisa Anda periksa dan catat manual.
+- **Mode**: pembayaran sandbox tidak pernah melunasi invoice saat Test Mode tidak dicentang, dan pembayaran live tidak dicatat otomatis saat Test Mode dicentang. Callback mode lain dicatat "Mode lain, diabaikan" di Gateway Log. Pembayaran **live** untuk invoice modul ini yang diabaikan karena Test Mode masih dicentang juga tercatat di Activity Log, supaya bisa Anda periksa dan catat manual.
+- **Activity Log untuk pembayaran yang tidak dicatat**: setiap pembayaran untuk invoice modul ini yang tidak dicatat otomatis (Test Mode, tidak ada sesi, nominal lain, mata uang lain, invoice tidak menunggu pembayaran, pembayaran ganda) mendapat satu baris Activity Log dengan referensi CoolPay dan nominalnya. Callback yang sama dikirim ulang tidak menambah baris baru.
+- **Link pembayaran dan kode bayar terbuka**: callback yang membawa `payment_link_id` atau `payment_type` `open` berasal dari fitur lain akun CoolPay, bukan dari sesi checkout modul ini. Dijawab 200, dicatat "Bukan pembayaran invoice", dan tidak pernah dicatat ke invoice walaupun `merchant_ref`-nya mirip.
+- **merchant_ref** dicocokkan persis: awalan dengan huruf besar dan kecil yang sama, lalu hanya angka ID invoice.
 - **Pengembalian dana** tidak bisa dilakukan dari WHMCS. Kembalikan dana sendiri, lalu catat sebagai refund manual di invoice.
 
 ## Uji coba di sandbox
@@ -132,6 +135,7 @@ Buka **Billing > Gateway Log** dan cari baris CoolPay:
 | Mode lain, diabaikan | Callback dari mode yang tidak dipilih dengan Test Mode. Jika pembayaran itu memang harus dicatat, periksa Test Mode lalu catat manual. |
 | Mode tidak cocok | Field `sandbox` di callback tidak sesuai dengan callback secret yang menandatanganinya. Callback diabaikan. |
 | Nominal tidak cocok | Nominal pembayaran bukan nominal sesi yang dibuat modul untuk invoice itu. Juga tercatat di Activity Log. |
+| Bukan pembayaran invoice | Pembayaran lewat link pembayaran atau kode bayar terbuka dari akun CoolPay yang sama. Tidak dicatat ke invoice; tidak perlu tindakan di WHMCS. |
 | Mata uang tidak cocok | Invoice bukan dalam rupiah. |
 | Invoice tidak dikenal | merchant_ref memakai awalan lain (awalan sudah diubah, atau akun CoolPay ini juga dipakai toko lain, yang tidak didukung). |
 | Invoice tidak ditemukan | Awalan cocok tetapi invoice dengan ID itu tidak ada atau sudah dihapus. Dijawab 200; bila uang sudah masuk, catat manual atau kembalikan dana. |
@@ -150,9 +154,11 @@ Modul ini tidak punya pengecekan berkala lewat cron: invoice hanya dilunasi oleh
 
 ## Data yang disimpan modul
 
-Modul membuat tabel `mod_coolpay_sessions` saat invoice pertama dibuka: ID invoice, ID dan token sesi CoolPay, nominal, mode, dan waktu kedaluwarsa. Tabel ini dipakai untuk memakai ulang sesi dan memeriksa nominal callback, jadi jangan dihapus selama masih ada invoice yang menunggu pembayaran.
+Modul membuat tabel `mod_coolpay_sessions` saat invoice pertama dibuka: ID invoice, ID dan token sesi CoolPay, nominal, mode, dan waktu kedaluwarsa. Tabel ini dipakai untuk memakai ulang sesi dan memeriksa nominal callback, jadi jangan dihapus selama masih ada invoice yang menunggu pembayaran. Setiap sesi disimpan sebagai baris sendiri, jadi dua halaman invoice yang dibuka bersamaan tidak saling menimpa.
 
-Untuk melepas modul: nonaktifkan CoolPay di halaman Payment Gateways, hapus ketiga bagian modul dari folder `modules/`, lalu hapus tabel `mod_coolpay_sessions` bila tidak diperlukan lagi.
+Tabel `mod_coolpay_notices` dibuat saat pertama kali ada pembayaran yang tidak dicatat otomatis. Isinya hanya referensi CoolPay dan ID invoice, supaya Activity Log tidak mencatat referensi yang sama dua kali.
+
+Untuk melepas modul: nonaktifkan CoolPay di halaman Payment Gateways, hapus ketiga bagian modul dari folder `modules/`, lalu hapus tabel `mod_coolpay_sessions` dan `mod_coolpay_notices` bila tidak diperlukan lagi.
 
 ## Pengembangan
 
