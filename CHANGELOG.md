@@ -19,4 +19,4 @@ Semua perubahan penting pada modul ini dicatat di sini. Format mengikuti [Keep a
 - Library CoolPay untuk PHP 1.0.0 disertakan di `modules/gateways/coolpay/lib/coolpay-php`, tanpa Composer, dikunci ke commit di `bin/coolpay-php.commit`.
 - Harness uji yang meniru fungsi WHMCS, unit dan integration test PHPUnit, uji end-to-end Playwright, dan `bin/build-zip.sh` (hanya dari working tree yang bersih, commit HEAD di komentar zip, gagal bila ada berkas yang memuat path build, direktori `/home` atau `/tmp`; waktu file di zip mengikuti waktu commit HEAD, atau `SOURCE_DATE_EPOCH`).
 
-[1.0.0]: https://github.com/CoolPayment/coolpay-whmcs/releases/tag/v1.0.0
+[1.0.0]: https://github.com/cool-payment/coolpay-whmcs/releases/tag/v1.0.0
