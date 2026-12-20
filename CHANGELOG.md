@@ -2,6 +2,14 @@
 
 Semua perubahan penting pada modul ini dicatat di sini. Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
+## [1.0.1] - 2026-12-20
+
+### Diubah
+
+- Library CoolPay PHP bawaan naik ke 1.0.1 (`cool-payment/coolpay-php`). Kodenya sama, hanya nama paket dan versi di
+  `User-Agent` yang berubah. Nama paket Composer modul ini sekarang `cool-payment/coolpay-whmcs`, mengikuti nama
+  organisasi GitHub.
+
 ## [1.0.0] - 2026-12-19
 
 ### Ditambahkan
@@ -19,4 +27,5 @@ Semua perubahan penting pada modul ini dicatat di sini. Format mengikuti [Keep a
 - Library CoolPay untuk PHP 1.0.0 disertakan di `modules/gateways/coolpay/lib/coolpay-php`, tanpa Composer, dikunci ke commit di `bin/coolpay-php.commit`.
 - Harness uji yang meniru fungsi WHMCS, unit dan integration test PHPUnit, uji end-to-end Playwright, dan `bin/build-zip.sh` (hanya dari working tree yang bersih, commit HEAD di komentar zip, gagal bila ada berkas yang memuat path build, direktori `/home` atau `/tmp`; waktu file di zip mengikuti waktu commit HEAD, atau `SOURCE_DATE_EPOCH`).
 
+[1.0.1]: https://github.com/cool-payment/coolpay-whmcs/releases/tag/v1.0.1
 [1.0.0]: https://github.com/cool-payment/coolpay-whmcs/releases/tag/v1.0.0

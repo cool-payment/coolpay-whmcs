@@ -1,5 +1,5 @@
 {
-    "name": "coolpay-id/coolpay-whmcs",
+    "name": "cool-payment/coolpay-whmcs",
     "description": "CoolPay payment gateway module for WHMCS: QRIS and Virtual Account through the CoolPay popup on the invoice page.",
     "type": "project",
     "license": "MIT",

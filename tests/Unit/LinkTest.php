@@ -33,7 +33,7 @@ final class LinkTest extends TestCase
         $this->assertSame('https://api.coolpay.id/v1/checkout/sessions', $request->getUrl());
         $this->assertSame('Bearer ' . self::SECRET_KEY, $request->getHeader('Authorization'));
         $this->assertMatchesRegularExpression('/^whmcs-[0-9a-f]{10}-' . $id . '-300000-sandbox-1$/', (string) $request->getHeader('Idempotency-Key'));
-        $this->assertStringStartsWith('CoolPay-WHMCS/1.0.0 (WHMCS 8.13.1-release.1; PHP ', (string) $request->getHeader('User-Agent'));
+        $this->assertStringStartsWith('CoolPay-WHMCS/1.0.1 (WHMCS 8.13.1-release.1; PHP ', (string) $request->getHeader('User-Agent'));
         $this->assertSame([
             'merchant_ref' => 'INV-' . $id,
             'amount' => 300000,

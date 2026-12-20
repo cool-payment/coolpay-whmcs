@@ -17,7 +17,7 @@ use CoolPay\Webhook;
 final class Settings
 {
     public const MODULE = 'coolpay';
-    public const VERSION = '1.0.0';
+    public const VERSION = '1.0.1';
 
     public const DEFAULT_API_BASE = 'https://api.coolpay.id';
     public const DEFAULT_JS_BASE = 'https://coolpay.id';
