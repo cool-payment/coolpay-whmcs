@@ -170,6 +170,16 @@ Untuk melepas modul:
 2. Hapus ketiga bagian modul dari folder `modules/`.
 3. Hapus tabel `mod_coolpay_sessions` dan `mod_coolpay_notices` jika tidak diperlukan lagi.
 
+## Pakai AI?
+
+Modul ini dipasang tanpa coding. Kalau Anda mengubah situs dengan bantuan asisten AI coding seperti Claude Code, Codex, atau Cursor, pasang skill CoolPay di folder proyek Anda. Dengan skill ini, AI tahu cara kerja CoolPay dan tidak menulis ulang yang sudah dikerjakan modul ini.
+
+```bash
+npx skills add cool-payment/skills
+```
+
+Panduan lengkap: [coolpay.id/docs/ai-coding](https://coolpay.id/docs/ai-coding).
+
 ## Pengembangan
 
 ```bash
